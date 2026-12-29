@@ -111,6 +111,7 @@ if bpy is not None:
             self.vertex_light_scales_emission = game_id in (
                 "RATCHET_TOD",
                 "RESISTANCE_FOM",
+                "RESISTANCE_3",
             )
             self.material_emission_disabled_control_mask = (
                 0x08 if game_id == "RESISTANCE_3" else 0
@@ -644,9 +645,11 @@ class BlenderMaterialTests(unittest.TestCase):
                     )
                 )
 
-    def test_v1_vertex_light_scales_emitted_light(self) -> None:
+    def test_vertex_light_scales_emitted_light(self) -> None:
         additive = self._additive_shader(0x770)
         masked = self._emission_fixture(0x106, material_word=0x0400_0008)
+        # Bit 3 of the material word turns emission off on R3.
+        lit = self._emission_fixture(0x106, material_word=0x0400_0000)
         for game_id, (shader, textures), target, socket in (
             (
                 "RATCHET_TOD",
@@ -656,6 +659,7 @@ class BlenderMaterialTests(unittest.TestCase):
             ),
             ("RATCHET_TOD", masked, "Principled BSDF", "Emission Color"),
             ("RESISTANCE_FOM", masked, "Principled BSDF", "Emission Color"),
+            ("RESISTANCE_3", lit, "Principled BSDF", "Emission Color"),
             ("RESISTANCE_2", masked, "Principled BSDF", "Emission Color"),
         ):
             with self.subTest(game=game_id, target=target):

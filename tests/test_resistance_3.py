@@ -4,14 +4,16 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
 from insomniac_asset_io.core.binary import IghwFile
-from insomniac_asset_io.core.errors import FormatError
+from insomniac_asset_io.core.errors import FormatError, MissingResourceError
 from insomniac_asset_io.core.source import GameSource
 from insomniac_asset_io.games.ratchet_tod.reader import RatchetTodReader
-from insomniac_asset_io.games.resistance_2.formats import AssetKind
+from insomniac_asset_io.games.resistance_2.formats import AssetKind, TieAsset
 from insomniac_asset_io.games.resistance_2.reader import Resistance2Reader
 from insomniac_asset_io.games.resistance_3.reader import (
     DISSOLVE_EFFECT_FAMILY,
@@ -1021,7 +1023,7 @@ class Resistance3Tests(unittest.TestCase):
         )
         np.testing.assert_allclose(
             r3_terrain[0].colors[:, 0],
-            (0.25, 8193 / 0x4000, 1.0),
+            (0x20 / 0xFF, 0x40 / 0xFF, 1.0),
         )
         np.testing.assert_allclose(
             r3_terrain[0].colors[:, 3],
@@ -1126,12 +1128,82 @@ class Resistance3Tests(unittest.TestCase):
         np.testing.assert_allclose(mesh.secondary_uvs, secondary_uvs)
         np.testing.assert_allclose(
             mesh.colors[:, 0],
-            (0.25, 8193 / 0x4000, 1.0),
+            (0x20 / 0xFF, 0x40 / 0xFF, 1.0),
         )
         np.testing.assert_allclose(
             mesh.colors[:, 3],
             (0.0, 1 / 0x80, 127 / 0x80),
         )
+
+    def test_vertex_light_is_dropped_where_the_program_ignores_it(self):
+        def read(program_tuid: int | None):
+            zone = _terrain_zone()
+            texels = bytes(16)
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "assetlookup.dat").write_bytes(
+                    _terrain_assetlookup(len(zone.data), len(texels))
+                )
+                (root / "zones.dat").write_bytes(bytes(zone.data))
+                (root / "lighting.dat").write_bytes(texels)
+                tie = TieAsset(
+                    tuid=1,
+                    meshes=object.__new__(Resistance3Reader)._parse_terrain(
+                        zone
+                    ),
+                    shader_tuids=(SHADER_TUID,),
+                )
+                shader = (
+                    {"side_effect": MissingResourceError("fixture")}
+                    if program_tuid is None
+                    else {
+                        "return_value": SimpleNamespace(
+                            material_program_tuid=program_tuid
+                        )
+                    }
+                )
+                with (
+                    GameSource.open(root) as source,
+                    mock.patch.object(
+                        Resistance2Reader,
+                        "_read_shader_table",
+                        return_value=(SHADER_TUID,),
+                    ),
+                    mock.patch.object(
+                        Resistance2Reader,
+                        "read_tie",
+                        return_value=tie,
+                    ),
+                    mock.patch.object(
+                        Resistance3Reader,
+                        "read_shader",
+                        **shader,
+                    ),
+                ):
+                    reader = Resistance3Reader(source)
+                    return (
+                        reader.read_tie(1).meshes[0].colors,
+                        reader.read_zones()[0].terrain_meshes[0].colors,
+                    )
+
+        painted = (0x20 / 0xFF, 0x40 / 0xFF, 1.0)
+        for program, light in (
+            (0, painted),
+            (0xB284_4A39_E587_A363, painted),
+            # A shader that is not in the level.
+            (None, painted),
+            # The frost overlay and the ice.
+            (0xAC20_D340_D691_CD28, (1.0, 1.0, 1.0)),
+            (0xF2E1_7EA6_D7B3_69B8, (1.0, 1.0, 1.0)),
+        ):
+            with self.subTest(program=program):
+                for colors in read(program):
+                    np.testing.assert_allclose(
+                        colors,
+                        np.column_stack(
+                            (light,) * 3 + ((0.0, 1 / 0x80, 127 / 0x80),)
+                        ),
+                    )
 
     def test_r2_vertices_keep_only_their_coverage(self):
         def decode(purposes, **options):
@@ -1167,7 +1239,7 @@ class Resistance3Tests(unittest.TestCase):
             (RatchetTodReader, True, True, True, True),
             (ResistanceFomReader, True, True, True, True),
             (Resistance2Reader, True, False, False, False),
-            (Resistance3Reader, True, True, True, False),
+            (Resistance3Reader, True, True, True, True),
         ):
             with self.subTest(reader=reader.game_id):
                 self.assertIs(reader.vertex_coverage, coverage)

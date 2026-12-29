@@ -46,7 +46,10 @@ stream's start offset was corrected on our disc. The old-engine cubemap
 layout (`0x5920` with `0x9650`/`0x9950` payloads) and its HDR alpha encoding
 also follow ReLunacy, as do the TOD animated-UV (`0x5C00`) and sky
 (`0x8150`-`0x8170`) layouts, the meaning of the TOD Tie shader use bits and
-constant vectors, and the TOD and RFoM vertex light and coverage.
+constant vectors, and the TOD and RFoM vertex light and coverage. The
+description of R3's vertex light scale, lightmap brightness scale, and second
+terrain layer is based on its research on later games and was checked on our
+disc.
 
 Tools of Destruction animation behavior was additionally checked through
 bounded static control-flow analysis using the MIT-licensed **Qwark's

@@ -89,7 +89,7 @@ R3 Tie primary vertices use a `0x14`-byte layout:
 | Offset | Type | Meaning |
 |---:|---|---|
 | `+0x00` | `i16[3]` | Quantized local position |
-| `+0x06` | `i16` | Packed per-vertex light value |
+| `+0x06` | `i16` | Packed per-vertex light and coverage |
 | `+0x08` | `f16[2]` | Base-material UV |
 
 Tie header `u32 +0x18` gives the primary-buffer byte length. Any secondary
@@ -99,9 +99,9 @@ secondary-vertex start and byte `+0x0E` indicates that UV2 is present. The
 grass and representative track assets use this buffer; the tested conifer
 does not.
 
-The primary vertex light uses the same `abs(purpose)` decode documented for
-UFrags below. Blender preserves it in the point-domain
-`InsomniacVertexColor` attribute and preserves UV2 as `LightmapUV`.
+The value at `+0x06` is described under
+[Vertex light and coverage](#vertex-light-and-coverage). Blender preserves UV2 as
+`LightmapUV`.
 
 Each `TieInstanceV2` stores a signed zone-lightmap ID at `i16 +0x5A`;
 negative values mean no lightmap. Non-negative IDs address the zone's
@@ -138,24 +138,14 @@ R3 UFrags use the `0x18`-byte `RegionVertexV2` layout:
 | Offset | Type | Meaning |
 |---:|---|---|
 | `+0x00` | `i16[3]` | Local position, divided by 256 |
-| `+0x06` | `i16` | Packed per-vertex light value |
+| `+0x06` | `i16` | Packed per-vertex light and coverage |
 | `+0x08` | `f16[2]` | Base-material UV |
 | `+0x0C` | `f16[2]` | Zone-lightmap UV |
 | `+0x10` | `u32` | Packed normal |
 | `+0x14` | `u32` | Packed tangent |
 
-The signed light value is decoded using the independently documented engine
-rule:
-
-```text
-value = abs(purpose)
-rgb = min(value / 0x4000, 1)
-alpha = fract(value / 0x80)
-```
-
-Blender stores the result as the point-domain
-`InsomniacVertexColor` attribute and multiplies its RGB into the terrain
-albedo. `LightmapUV` preserves UV1.
+`LightmapUV` preserves UV1. The value at `+0x06` is described under
+[Vertex light and coverage](#vertex-light-and-coverage).
 
 The UFrag descriptor's `u16 +0x4E` selects a zone-local lightmap; `0xFFFF`
 means no texture. Section `0x5400` contains parallel `0x20`-byte NV4097
@@ -189,7 +179,7 @@ wi = max(dot(tangent_normal, bi), 0)^2
 directional = map.r * w0 + map.g * w1 + map.b * w2
 ```
 
-The imported material multiplies base albedo, packed per-vertex light, the
+The imported material multiplies base albedo, the vertex light, the
 sRGB `0x5400` map, and this scalar directional response. For materials with a
 normal map, the reconstructed tangent normal drives the basis weights;
 otherwise `(0, 0, 1)` produces the coefficient average. Terrain retains
@@ -208,6 +198,78 @@ zone-scoped pairs and 51 shader/lightmap material pairs. The
 directional map whose independent RGB channels exercise the basis blend.
 The independent `haven_town_center` check found exact pairing for all 11,094
 descriptors across 32 zones, including 31 terrain-used pairs.
+
+## Vertex light and coverage
+
+Tie and UFrag vertices store a painted light and a coverage in the `i16` at `+0x06`.
+The sign is the tangent handedness:
+
+```text
+value = abs(word) & 0x7FFF
+light = (value >> 7) / 0xFF
+coverage = (value & 0x7F) / 0x80
+```
+
+The layout is the same as in the earlier games, but the light has a different scale.
+On TOD, RFoM, and R2 an unpainted vertex holds `0x407F` and light can go up to 2. On R3
+it holds `0x7FFF` and nothing is brighter: 96.8% of the 16.8 million Tie and UFrag
+vertices on the 27 levels have that value, and the highest light step is `0xFF`.
+ReLunacy describes the same scale in the executable of a later Ratchet & Clank game.
+
+**Light.** 1,593 of 47,423 Tie meshes and 2,693 of 32,002 UFrags are painted darker. They
+include dark table variants, scorched trucks, burnt wood, and subway walls. All 972 UFrags
+of the `mine_traversal_train` zone `0xEF2A7A01E249D922` are painted. The values agree on
+both sides of 96% of the seams between painted UFrags and 83% of those between painted Tie
+meshes.
+
+All 33,860 albedo bindings and all but 5 of the 264,367 lightmaps have the gamma bits set
+(bits 20 to 23 of the texture record's address word at `0x08`), so the game lights in
+linear color. The importer uses the light as it is. TOD and RFoM need the sRGB curve here
+because their textures have none of these bits set.
+
+**How the game uses it.** A few materials carry their own fragment programs in sections
+`0x33001` and `0x33002`. Twenty-one of those used on Ties and UFrags have a version for
+surfaces with a lightmap:
+
+- Nine multiply the albedo by the light first. The product is then used for lit and
+  emitted color, so painted dark parts glow less, too. All but one of them also multiply
+  the alpha by the coverage. The importer follows these.
+- `kb_snow_frost_a_overlay_b` adds `1 - light` to its alpha, so dark paint means thicker
+  snow. It does not dim the color.
+- The other eleven, such as fog, ice, and holograms, ignore the light.
+
+Painted surfaces use three of these programs: one shared by two rust materials, which
+multiplies by the light, the frost overlay, and `kb_nyt_ice_graph_a`. The importer sets the
+light to 1 for the last two. It does not reproduce the thicker snow. All other materials
+use programs in the executable, which we could not read.
+
+**Coverage.** Overlays and other blended surfaces fade by it. It is below full on 1,263 of
+the 1,742 mode 1 UFrags and 495 of the 2,064 mode 1 Tie meshes.
+
+On opaque UFrags it is something else. 4,663 of the 4,679 that have a coverage below full
+also have a second material at `u16 +0x52`. ReLunacy describes it as the weight of that
+second layer. The importer draws the first layer only.
+
+## Lightmap brightness
+
+The importer does not use these values yet.
+
+Each lightmap has a brightness scale. The fragment programs multiply the lightmap by the
+directional response and by one more value, which comes from the vertex program. ReLunacy
+traces it to these fields, each multiplied by `256 / 65535`:
+
+| Record | Offset | Range on lit surfaces (10th percentile, median, 90th) |
+|---|---:|---|
+| Tie placement | `u16 +0x64` | 0.05, 0.50, 1.45 |
+| UFrag | `u16 +0x68` | 0.09, 1.12, 9.68 |
+
+It is set on 263,888 of the 263,925 lit Tie placements and on all 17,793 lit UFrags. Each
+of the 442 lightmaps used by UFrags has exactly one value. Because it is not applied,
+lightmapped surfaces are too bright or too dark compared with each other.
+
+The 35,820 Tie placements without a lightmap can have baked light per vertex instead.
+ReLunacy places its offset in the zone's `lighting.dat` data at `u32 +0x54`. It is not
+imported either.
 
 ## Animation profile
 

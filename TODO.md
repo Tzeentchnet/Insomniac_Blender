@@ -1,11 +1,13 @@
 # Feature Roadmap TODO
 
 Created from the feature-gap review of [README.md](README.md) and
-[known issues](docs/known_issues.md).
+[known issues](docs/known_issues.md). Sections 9 to 11 come from the
+[2026-12-28 audit](docs/audit_2026-12-28.md).
 
-All currently scoped implementation and validation milestones are complete.
-The remaining unchecked entries are intentionally separate research projects
-or evidence-blocked work and are not represented as implemented features.
+Sections 1 to 7 and 9 are complete. Section 10 lists the lighting and terrain
+work that can start now, and section 11 lists smaller follow-ups. The unchecked
+entries in section 8 and in the last section are separate research projects or
+lack evidence.
 
 ## Working principles
 
@@ -152,6 +154,51 @@ or evidence-blocked work and are not represented as implemented features.
 - [x] Expand collision-family coverage.
 - [ ] Keep level, cutscene, and effect support as separate research projects.
 
+## 9. Fix the 2026-12-28 audit findings
+
+- [x] High-severity findings H1 to H8.
+- [x] Medium-severity findings M1 to M12.
+- [x] Low-severity findings L1 to L14.
+- [x] Draw additive materials (mode 2) as additive in all four PS3 games, and
+  keep soft-edged materials (mode 5) blended.
+- [x] Draw overlays (modes 1 and 3) after the opaque surfaces they share
+  triangles with.
+- [x] Import the vertex coverage of Ties and terrain in TOD, RFoM, R2, and R3.
+- [x] Import the vertex light of Ties and terrain in TOD, RFoM, and R3, each at
+  its own scale.
+
+## 10. Complete level lighting and terrain
+
+The data for these is located. They are in the suggested order.
+
+- [ ] R3 lightmap brightness scale (Tie placement `+0x64`, UFrag `+0x68`).
+  Without it, lightmapped surfaces are too bright or too dark compared with
+  each other. See
+  [Lightmap brightness](docs/formats/resistance_3.md#lightmap-brightness).
+- [ ] RFoM baked lightmaps (`0x5500`), with the lightmap UVs and light color of
+  terrain and Ties. Whether the three channels are light directions is not
+  proven. See
+  [Part 2 of the audit](docs/audit_2026-12-28.md#part-2-what-the-pc-recompilation-adds-for-resistance-fall-of-man).
+- [ ] RFoM terrain normals (`+0x10`) and tangents (`+0x14`).
+- [ ] Second terrain material: R3 (UFrag `+0x52`, weighted by the vertex
+  coverage) and RFoM (region `+0x4E`, whose blend mask is not proven).
+- [ ] Baked light per vertex on Ties without a lightmap: R3 (`+0x54`) and RFoM
+  (`+0x88`).
+- [ ] R2 baked lightmaps, then R2 vertex light. The light alone turns some
+  props black on one side.
+- [ ] TOD light-direction pool (`0x5410`) and lightmap light scales.
+- [ ] R3 frost overlay: dark vertex light should make the snow thicker.
+
+## 11. Audit follow-ups
+
+- [ ] Compare lighting and blending with the running games. Nothing in the audit
+  or its fixes has been compared yet.
+- [ ] Check the Burning Skies empty-LOD fix (L7) on a decrypted archive.
+- [ ] Run the portable test suite automatically. There is no continuous
+  integration.
+- [ ] Remove the unused `_generate_asset_library_v1` from
+  `insomniac_asset_io/blender/asset_cache.py`.
+
 ## Explicitly deferred or evidence-blocked
 
 - [ ] Full-disc Asset Browser batch generation: intentionally deferred in
@@ -177,8 +224,6 @@ or evidence-blocked work and are not represented as implemented features.
 - [ ] RFoM sky: its `0x8160`/`0x8170` shell records are `0x10` bytes.
 - [x] TOD Tie shader use bits and constant vectors as material metadata
   (extension.md item 11).
-- [x] RFoM Tie and terrain vertex light and coverage (vertex `+0x06`).
-- [ ] RFoM baked lightmaps (`0x5500`) and the TOD light-direction pool.
 - [ ] R2/R3 gameplay class names: the `BUILT/GAME/DEBUG.DAT` enum table is
   present, but the class number has not been located in their Moby records.
 - [ ] Global R3 effect-slot wiring: the slots contain unrelated runtime

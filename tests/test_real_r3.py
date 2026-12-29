@@ -802,10 +802,12 @@ class RealResistance3FoliageTests(unittest.TestCase):
             terrain_secondary_uvs.max(axis=0),
             (1.0, 1.0),
         )
-        self.assertLess(float(terrain_colors[:, 0].min()), 0.24)
-        self.assertEqual(float(terrain_colors[:, 0].max()), 1.0)
-        self.assertGreater(float(terrain_colors[:, 0].mean()), 0.88)
-        self.assertLess(float(terrain_colors[:, 0].mean()), 0.90)
+        # The whole zone is painted darker, in four steps.
+        np.testing.assert_allclose(
+            np.unique(terrain_colors[:, 0]),
+            np.array((30, 34, 81, 197)) / 0xFF,
+            rtol=1e-6,
+        )
         lightmap_mean = terrain_zone.lightmaps[109].rgba.mean(axis=(0, 1))
         self.assertGreater(float(lightmap_mean[0]), 252.0)
         self.assertLess(float(lightmap_mean[1]), 240.0)

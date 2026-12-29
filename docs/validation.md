@@ -215,10 +215,11 @@ to additive materials only, and that Tie variants keep vertex light and alpha.
 For overlays (modes 1 and 3) it checks the Blended render method and the material
 displacement, and renders small Cycles images in which a clear overlay shares its
 triangles with a bright surface. It does the same for TOD modes 2 and 5. It also
-checks that additive glows fade by the vertex coverage, that the vertex light of TOD and
-RFoM scales emitted light, and that lightmapped terrain keeps faded and solid materials apart.
-`test_resistance_3.py` checks which games import vertex light and coverage, and that R2
-keeps the coverage only. `test_ratchet_tod.py` checks that TOD Ties and UFrags import
+checks that additive glows fade by the vertex coverage, that the vertex light of TOD,
+RFoM, and R3 scales emitted light, and that lightmapped terrain keeps faded and solid
+materials apart. `test_resistance_3.py` checks which games import vertex light and
+coverage, that R2 keeps the coverage only, R3's scale for the light, and that the frost
+and ice materials leave the light out. `test_ratchet_tod.py` checks that TOD Ties and UFrags import
 the vertex light for every material, and the coverage for blended ones only.
 `test_resistance_fom.py` checks the same for RFoM Ties and terrain regions, where cutouts
 use the coverage too. The Metropolis test in `test_real_tod.py` checks the black meshes
@@ -276,7 +277,7 @@ Tie material groups selected by R3 primitive byte `+0x26`, their vertex light
 and optional UV2, and 6,730 placed-Tie lightmap IDs. It decodes the target
 grass instance's 256x256 BC3 lightmap from zone `0x58E8829DE249D884`. For all
 972 UFrag meshes in zone `0xEF2A7A01E249D922`, it verifies world bounds, the
-complete 0-to-1 UV1 range, packed vertex-light values, lightmap index 109, and
+complete 0-to-1 UV1 range, the four painted light levels, lightmap index 109, and
 the decoded
 1024x1024 BC3 lightmap read from the matching `lighting.dat` asset.
 Every zone's `0x5400` and `0x5410` descriptor identities must match. The

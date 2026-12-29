@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 from ...core.binary import IghwFile, Section
-from ...core.errors import FormatError
+from ...core.errors import FormatError, MissingResourceError
 from ..resistance_2.animations import AnimationProfile
-from ..resistance_2.formats import ShaderInfo
+from ..resistance_2.formats import (
+    MeshGeometry,
+    ShaderInfo,
+    TerrainMesh,
+    TieAsset,
+    Zone,
+)
 from ..resistance_2.reader import Resistance2Reader
 
 FROZEN_EFFECT_FAMILY = "R3_FROZEN"
@@ -38,6 +44,14 @@ WEAPON_UPGRADE_EFFECT_TEXTURE_PATH = (
     "artdepartment/environment/decals/effects/weaponupgrade/weaponupgrade_c"
 )
 WEAPON_UPGRADE_EFFECT_PROGRAM_LENGTHS = frozenset({0x2A00, 0x2A80})
+# Material programs on the disc that do not multiply their color by the vertex
+# light, although some of their surfaces have painted light.
+UNLIT_PROGRAM_TUIDS = frozenset(
+    {
+        0xAC20_D340_D691_CD28,  # kb_snow_frost_a_overlay_b: thickens the snow
+        0xF2E1_7EA6_D7B3_69B8,  # kb_nyt_ice_graph_a: ignores it
+    }
+)
 
 
 class Resistance3Reader(Resistance2Reader):
@@ -70,8 +84,43 @@ class Resistance3Reader(Resistance2Reader):
     terrain_lightmaps = True
     zone_directional_lightmaps = True
     tie_vertex_lighting = True
+    # The programs on the disc multiply the albedo by the light first, and
+    # then use the result for both lit and emitted color.
+    vertex_light_scales_emission = True
     tie_secondary_uvs = True
     tie_instance_lightmaps = True
+
+    def read_tie(self, tuid: int) -> TieAsset:
+        asset = super().read_tie(tuid)
+        for mesh in asset.meshes:
+            self._drop_unused_vertex_light(mesh, asset.shader_tuids)
+        return asset
+
+    def _parse_zone(self, ighw: IghwFile, tuid: int) -> Zone:
+        zone = super()._parse_zone(ighw, tuid)
+        for mesh in zone.terrain_meshes:
+            self._drop_unused_vertex_light(mesh, zone.shader_tuids)
+        return zone
+
+    def _drop_unused_vertex_light(
+        self,
+        mesh: MeshGeometry | TerrainMesh,
+        shader_tuids: tuple[int, ...],
+    ) -> None:
+        """Set the light to 1 where the material's program ignores it."""
+
+        if (
+            mesh.colors is None
+            or mesh.shader_index >= len(shader_tuids)
+            or mesh.colors[:, 0].min() == 1.0
+        ):
+            return
+        try:
+            shader = self.read_shader(shader_tuids[mesh.shader_index])
+        except MissingResourceError:
+            return
+        if shader.material_program_tuid in UNLIT_PROGRAM_TUIDS:
+            mesh.colors[:, :3] = 1.0
 
     @staticmethod
     def _matches_embedded_program_descriptors(

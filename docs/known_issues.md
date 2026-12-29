@@ -329,10 +329,14 @@ Resistance 3's game-specific foliage sprite cards and placements are
 imported with their authored packed normals driving Blender custom-normal
 shading. Card centers, signed corner offsets, and both opaque runtime words
 are preserved as point attributes, but runtime wind and camera-facing
-billboarding are not reproduced. UFrag terrain imports its packed per-vertex light,
+billboarding are not reproduced. UFrag terrain imports its painted vertex light,
 secondary UV, and paired `0x5400` baked/`0x5410` directional zone lightmaps
-from the matching `lighting.dat` asset. R3 Ties likewise import packed vertex
-light, optional UV2, and per-instance paired lighting. Tie maps use two
+from the matching `lighting.dat` asset. R3 Ties likewise import their painted vertex
+light, optional UV2, and per-instance paired lighting. Lightmaps are not multiplied by
+their stored [brightness scale](formats/resistance_3.md#lightmap-brightness), so
+lightmapped surfaces are too bright or too dark compared with each other. Ties without a
+lightmap do not get their baked light per vertex. Terrain with two blended materials
+shows only the first. Tie maps use two
 equal-layout level-wide atlases downsampled by four in each dimension to
 preserve mesh sharing and avoid thousands of Blender images and materials.
 The directional atlas is composed with the verified radiosity-normal-map

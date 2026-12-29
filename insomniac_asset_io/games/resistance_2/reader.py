@@ -116,16 +116,17 @@ FULL_VERTEX_COVERAGE = np.float32(0x7F / 0x80)
 
 
 def _decode_vertex_colors(purposes: np.ndarray) -> np.ndarray:
-    values = np.abs(purposes.astype(np.int32, copy=False)).astype(np.float32)
-    rgb = np.minimum(
-        values * np.float32(1.0 / 0x4000),
-        np.float32(1.0),
-    )
-    alpha = np.mod(
-        values * np.float32(1.0 / 0x80),
-        np.float32(1.0),
-    )
-    return np.column_stack((rgb, rgb, rgb, alpha))
+    """Return the light and coverage of Resistance 3 vertices.
+
+    Unpainted vertices hold 0x7FFF, so the highest light is 1. The earlier
+    games store the same light at half this scale. R3's albedo maps ask for
+    gamma decoding, so its light multiplies linear colors and needs no curve.
+    """
+
+    values = np.abs(purposes.astype(np.int32, copy=False)) & 0x7FFF
+    light = ((values >> 7) * (1.0 / 0xFF)).astype(np.float32)
+    coverage = ((values & 0x7F) * (1.0 / 0x80)).astype(np.float32)
+    return np.column_stack((light, light, light, coverage))
 
 
 def _decode_vertex_coverage(purposes: np.ndarray) -> np.ndarray | None:

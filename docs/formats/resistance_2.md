@@ -441,13 +441,17 @@ This is distinct from the per-instance names in zone section `0x72C0`.
 ### Vertex coverage
 
 Tie and UFrag vertices store light and coverage in the `i16` at `+0x06`, with the
-same encoding as [Resistance 3](resistance_3.md#ufrag-vertex-and-baked-light-data):
+same encoding as [Tools of Destruction](ratchet_tod.md#vertex-light-and-coverage):
 
 ```text
-value = abs(purpose)
-light = min(value / 0x4000, 1)
-coverage = fract(value / 0x80)
+value = abs(word) & 0x7FFF
+light = (value >> 7) / 0x80
+coverage = (value & 0x7F) / 0x80
 ```
+
+An unpainted vertex holds `0x407F`, as 85% of the vertices in the seven cached levels do.
+No R2 albedo map or lightmap there has a gamma bit set, which is also like TOD.
+Resistance 3 uses [a different scale](resistance_3.md#vertex-light-and-coverage).
 
 `127/128` is full coverage. At least 99.4% of the opaque and masked Tie vertices
 in the seven cached levels have it. Overlays use the coverage to fade into the
