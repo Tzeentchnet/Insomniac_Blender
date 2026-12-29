@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import struct
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -25,6 +26,41 @@ def _single_section_file(section_id: int, payload: bytes) -> IghwFile:
     )
     data[offset:] = payload
     return IghwFile(data, label="collision fixture")
+
+
+def _bone_local_collision(
+    marker: int,
+    *,
+    bones: tuple[int, int] = (1, 0),
+    counts: tuple[int, int] = (2, 1),
+) -> bytes:
+    payload = bytearray(0xE0)
+    struct.pack_into(
+        ">8H",
+        payload,
+        0x80,
+        3,
+        16,
+        marker,
+        1,
+        0x40,
+        0x50,
+        0x50,
+        0,
+    )
+    vertices = ((2, 0, 0), (1, 1, 0), (1, 3, 0))
+    for index, vertex in enumerate(vertices):
+        struct.pack_into(
+            ">3H",
+            payload,
+            0xA0 + index * 6,
+            *(value * 1024 for value in vertex),
+        )
+    struct.pack_into(">I", payload, 0xC0, (5 << 27) | (1 << 9) | 2)
+    struct.pack_into(">3H", payload, 0xD0, 2, 6, 10)
+    struct.pack_into(">2H", payload, 0xD6, *bones)
+    struct.pack_into(">2H", payload, 0xDA, *counts)
+    return bytes(payload)
 
 
 def _moby_fixture(
@@ -144,7 +180,7 @@ class MobyGeometryTests(unittest.TestCase):
         self.assertIsNone(primitives[1].bone_index)
         np.testing.assert_array_equal(primitives[0].data, box)
 
-    def test_decodes_supported_quantized_collision_meshes(self):
+    def test_decodes_rigid_quantized_collision_mesh(self):
         payload = bytearray(0xE0)
         struct.pack_into(
             ">6H",
@@ -169,56 +205,85 @@ class MobyGeometryTests(unittest.TestCase):
             (4 << 27) | (0 << 18) | (1 << 9) | 2,
             (7 << 27) | (5 << 18) | (6 << 9) | 7,
         )
-        layouts = (
-            (256, 0x50, 0x60),
-            (257, 0x50, 0x60),
-            (257, 0x40, 0x50),
+        parsed = _single_section_file(0xDA00, payload)
+        collision = Resistance2Reader._read_collision_mesh(parsed, 0x40)
+
+        np.testing.assert_allclose(
+            collision.positions[7],
+            (-1017 / 1024, 2062 / 1024, 21 / 1024),
         )
-        for (
-            quantization_marker,
-            vertex_section_length,
-            total_data_length,
-        ) in layouts:
-            with self.subTest(
-                quantization_marker=quantization_marker,
-                vertex_section_length=vertex_section_length,
-            ):
-                struct.pack_into(
-                    ">H",
-                    payload,
-                    0x84,
-                    quantization_marker,
+        np.testing.assert_array_equal(
+            collision.indices,
+            ((0, 1, 2), (5, 6, 7)),
+        )
+        np.testing.assert_array_equal(collision.face_types, (4, 7))
+
+    def test_decodes_bone_local_collision_meshes(self):
+        # Two vertices on bone 1, then one on bone 0. Bone 1 is a quarter turn
+        # about Z followed by a move of 10 along X.
+        turned = np.eye(4, dtype=np.float32)
+        turned[:3, :3] = ((0, -1, 0), (1, 0, 0), (0, 0, 1))
+        turned[0, 3] = 10.0
+        skeleton = SimpleNamespace(
+            bone_count=2,
+            bind_world=np.stack((np.eye(4, dtype=np.float32), turned)),
+        )
+        for marker in (257, 258, 262):
+            with self.subTest(marker=marker):
+                parsed = _single_section_file(
+                    0xDA00,
+                    _bone_local_collision(marker),
                 )
-                struct.pack_into(
-                    ">H",
-                    payload,
-                    0x88,
-                    vertex_section_length,
-                )
-                struct.pack_into(
-                    ">H",
-                    payload,
-                    0x8C,
-                    total_data_length,
-                )
-                parsed = _single_section_file(0xDA00, payload)
                 collision = Resistance2Reader._read_collision_mesh(
                     parsed,
                     0x40,
+                    skeleton,
                 )
 
                 np.testing.assert_allclose(
-                    collision.positions[7],
-                    (-1017 / 1024, 2062 / 1024, 21 / 1024),
+                    collision.positions,
+                    ((10.0, 2.0, 0.0), (9.0, 1.0, 0.0), (1.0, 3.0, 0.0)),
                 )
-                np.testing.assert_array_equal(
-                    collision.indices,
-                    ((0, 1, 2), (5, 6, 7)),
+                np.testing.assert_array_equal(collision.indices, ((0, 1, 2),))
+                np.testing.assert_array_equal(collision.face_types, (5,))
+
+    def test_rejects_invalid_bone_local_collision_tables(self):
+        skeleton = SimpleNamespace(
+            bone_count=2,
+            bind_world=np.stack((np.eye(4, dtype=np.float32),) * 2),
+        )
+        fixtures = {
+            "missing bone": _bone_local_collision(257, bones=(1, 2)),
+            "uncovered vertices": _bone_local_collision(257, counts=(1, 1)),
+        }
+        for label, payload in fixtures.items():
+            with self.subTest(label), self.assertRaises(FormatError):
+                Resistance2Reader._read_collision_mesh(
+                    _single_section_file(0xDA00, payload),
+                    0x40,
+                    skeleton,
                 )
-                np.testing.assert_array_equal(
-                    collision.face_types,
-                    (4, 7),
-                )
+
+    def test_unreadable_collision_keeps_the_moby(self):
+        parsed = _moby_fixture()
+        broken = bytearray(parsed.data)
+        header = parsed.require_section(0xD100).offset
+        # Point the collision mesh at the header itself, which is not one.
+        struct.pack_into(">I", broken, header + 0x34, header)
+        reader = Resistance2Reader.__new__(Resistance2Reader)
+        reader.warnings = []
+
+        asset = reader._parse_moby(
+            IghwFile(bytes(broken), label="broken collision"),
+            0,
+        )
+
+        self.assertEqual(len(asset.meshes), 2)
+        self.assertEqual(asset.collision_meshes, ())
+        self.assertEqual(len(reader.warnings), 1)
+        self.assertIn("collision mesh skipped", reader.warnings[0])
+        self.assertEqual(len(reader.consume_import_warnings()), 1)
+        self.assertEqual(reader.warnings, [])
 
     def test_rejects_out_of_range_collision_face(self):
         payload = bytearray(0xE0)

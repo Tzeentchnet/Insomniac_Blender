@@ -198,6 +198,25 @@ class TextureTests(unittest.TestCase):
         rgba = decode_texture(r5g6b5, bytes([0xF8, 0x00])).rgba
         np.testing.assert_array_equal(rgba[0, 0], [255, 0, 0, 255])
 
+        # Big-endian ARGB word: alpha 0x80, red 0xFF, green 0x40, blue 0x10.
+        for format_code in (0x05, 0x85, 0xA5):
+            with self.subTest(format_code=format_code):
+                a8r8g8b8 = TextureInfo(
+                    id=8,
+                    tuid=8,
+                    format_code=format_code,
+                    mip_count=1,
+                    width=1,
+                    height=1,
+                    offset=0,
+                    length=4,
+                )
+                rgba = decode_texture(
+                    a8r8g8b8,
+                    bytes([0x80, 0xFF, 0x40, 0x10]),
+                ).rgba
+                np.testing.assert_array_equal(rgba[0, 0], [255, 64, 16, 128])
+
         rg8 = TextureInfo(
             id=7,
             tuid=7,

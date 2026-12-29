@@ -76,20 +76,23 @@ class AssetCacheJob:
     started_at: float
     _result: dict[str, object] | None = None
     _error: str | None = None
+    _progress: dict[str, object] | None = None
 
     def progress(self) -> dict[str, object] | None:
-        if not self.progress_path.is_file():
-            return None
         try:
             payload = json.loads(
                 self.progress_path.read_text(encoding="utf-8")
             )
         except FileNotFoundError:
             return None
+        except PermissionError:
+            # The worker is replacing the file; report the last known state.
+            return self._progress
         if not isinstance(payload, dict):
             raise InsomniacError(
                 "The Asset Browser cache progress report is invalid"
             )
+        self._progress = payload
         return payload
 
     def poll(self) -> dict[str, object] | None:

@@ -163,25 +163,15 @@ class FoliageTests(unittest.TestCase):
                         shader = reader.read_shader(asset.shader_tuids[0])
 
                     self.assertEqual(len(asset.meshes), 1)
-                    expected_positions = (
+                    # Card sizes are stored with Y pointing down.
+                    np.testing.assert_allclose(
+                        asset.meshes[0].positions,
                         (
                             (9.0, 22.0, 30.0),
                             (11.0, 22.0, 30.0),
                             (11.0, 18.0, 30.0),
                             (9.0, 18.0, 30.0),
-                        )
-                        if r3
-                        else (
-                            (9.0, 18.0, 30.0),
-                            (11.0, 18.0, 30.0),
-                            (11.0, 22.0, 30.0),
-                            (9.0, 22.0, 30.0),
-                        )
-                    )
-                    np.testing.assert_allclose(
-                        asset.meshes[0].positions,
-                        np.asarray(expected_positions, dtype=np.float32)
-                        * 0.9144,
+                        ),
                     )
                     np.testing.assert_array_equal(
                         asset.meshes[0].indices,
@@ -193,8 +183,7 @@ class FoliageTests(unittest.TestCase):
                             np.asarray(((10.0, 20.0, 30.0),)),
                             4,
                             axis=0,
-                        )
-                        * 0.9144,
+                        ),
                     )
                     np.testing.assert_allclose(
                         asset.meshes[0].foliage_card_offsets,

@@ -436,6 +436,76 @@ class Resistance23LevelCollisionTests(unittest.TestCase):
                     resource_path="built/levels/test/a/collision.dat",
                 )
 
+    def test_accepts_bound_primitive_and_prototype_shared_by_kinds(
+        self,
+    ) -> None:
+        box = bytearray(
+            _primitive_prototype(
+                {4: [(3, _box_values((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)))]}
+            )
+        )
+        box[0x23] = 9  # Seen as 0, 9, and 12 on six retail R3 levels.
+        record = {
+            "prototype": 0,
+            "minimum": (-1.0, -1.0, -1.0),
+            "maximum": (1.0, 1.0, 1.0),
+        }
+        data, _offsets = _collision_file(
+            [bytes(box)],
+            [record, {**record, "flags": 0x20}],
+        )
+
+        scene = decode_level_collision_resource(
+            IghwFile(data, label="shared fixture"),
+            resource_path="built/levels/test/a/collision.dat",
+        )
+
+        self.assertEqual(len(scene.meshes), 1)
+        self.assertEqual(scene.meshes[0].source_kind, "SHARED")
+        self.assertEqual(
+            [instance.source_group for instance in scene.instances],
+            ["Terrain - a", "Static Props - a"],
+        )
+
+    def test_treats_zero_header_as_empty_region(self) -> None:
+        data, offsets = _shared_fixture()
+        empty = bytearray(data)
+        empty[offsets["base"] : offsets["base"] + 0x20] = bytes(0x20)
+
+        scene = decode_level_collision_resource(
+            IghwFile(empty, label="empty fixture"),
+            resource_path="built/levels/test/a/collision.dat",
+        )
+
+        self.assertEqual(scene.meshes, ())
+        self.assertEqual(scene.instances, ())
+
+    def test_reader_keeps_other_regions_when_one_is_malformed(self) -> None:
+        valid, offsets = _shared_fixture()
+        broken = bytearray(valid)
+        struct.pack_into(">I", broken, offsets["base"] + 0x08, 0x1230)
+
+        class Source:
+            paths = (
+                "built/levels/test/a/collision.dat",
+                "built/levels/test/b/collision.dat",
+            )
+
+            @staticmethod
+            def read(path: str) -> bytes:
+                return bytes(broken) if "/a/" in path else valid
+
+        reader = object.__new__(Resistance2Reader)
+        reader.source = Source()
+        reader.resource_prefix = "built/levels/test"
+        reader.warnings = []
+
+        scene = reader.read_level_collision()
+
+        self.assertEqual(len(scene.meshes), 2)
+        self.assertEqual(len(reader.warnings), 1)
+        self.assertIn("region skipped", reader.warnings[0])
+
     def test_reader_merges_all_level_collision_resources(self) -> None:
         data, _offsets = _shared_fixture()
 

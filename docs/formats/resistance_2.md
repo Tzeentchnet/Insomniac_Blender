@@ -182,33 +182,42 @@ prototype `+0x80` contains:
 |---:|---|---|
 | `0x00` | `u16` | vertex count, at most 512 |
 | `0x02` | `u16` | group-width marker, `16` |
-| `0x04` | `u16` | quantization marker, `256` or `257` |
+| `0x04` | `u16` | layout marker: `0x0100` rigid, `0x01xx` bone-local |
 | `0x06` | `u16` | face count |
-| `0x08` | `u16` | vertex section length |
+| `0x08` | `u16` | vertex section length, measured from `+0x80` |
+| `0x0A` | `u16` | bone-local only: bone table offset from `+0x80` |
 | `0x0C` | `u16` | aligned total data length |
 
-The signed `i32[3]` base position is at prototype `+0x90`. Quantized vertices
-begin at `+0xA0` in groups of eight: eight X `u16` values, then eight Y, then
-eight Z, for 48 bytes per group. Position decoding is:
+The signed `i32[3]` base position is at prototype `+0x90`, and quantized
+vertices begin at `+0xA0`. Marker `0x0100` stores them in groups of eight:
+eight X `u16` values, then eight Y, then eight Z, for 48 bytes per group. Any
+other `0x01xx` marker stores plain `u16` X, Y, Z triples. Position decoding is
+the same for both:
 
 ```text
 position = (base + quantizedOffset) / 1024
 ```
 
-Marker `257` is independently verified on the R2 Chimeran Shuttle Moby
-`0xFC9676A49C0A7C0E`. It uses the same physical vertex grouping, position
-conversion, and face packing as marker `256`, but its two length fields are
-measured from the base-position block at `+0x90` instead of the collision
-header at `+0x80`.
-
-Both observed length conventions resolve to the same physical face offset:
+The vertex section length selects no layout of its own; it must match the
+marker:
 
 ```text
-header-relative  = 0x20 + ceil(vertexCount / 8) * 0x30  // from +0x80
-payload-relative = 0x10 + ceil(vertexCount / 8) * 0x30  // from +0x90
+rigid      = 0x20 + ceil(vertexCount / 8) * 0x30
+bone-local = 0x20 + align16(vertexCount * 6)
 ```
 
-Face words immediately follow the vertex groups. Each big-endian `u32` stores
+Bone-local vertices are relative to a bone, not to the Moby. The table at
+`+0x0A` starts with a `u16` bone count and two `u16` offsets, relative to the
+table, of the bone-index and vertex-count lists. Consecutive vertex runs belong
+to consecutive entries, and each run is transformed by its bone's bind matrix.
+On eight cached R2 and R3 levels, all 26 bone-local meshes match their stored
+bounds within 1.4 mm after that transform. Retail data uses low bytes 1, 2, 4,
+and 6; the meaning of the exact value is unknown, and it is not the bone count.
+
+Collision is optional data: a malformed collision block is reported as an
+import warning and does not discard the visible Moby.
+
+Face words immediately follow the vertex section. Each big-endian `u32` stores
 face type in bits 27-31 and three nine-bit vertex indices in bits 18-26, 9-17,
 and 0-8.
 
@@ -267,8 +276,9 @@ Primitive prototypes use this header:
 
 Each primitive family is stored in groups of four lanes. Four `0x10`-byte
 descriptors are followed by structure-of-arrays vectors. Active descriptors
-repeat the family kind (`4`, `5`, `6`, or `8`), store the face surface value
-at byte `+0x01`, and use `0xFF` at `+0x03`. A box batch is `0x130` bytes and
+repeat the family kind (`4`, `5`, `6`, or `8`) and store the face surface value
+at byte `+0x01`. Byte `+0x03` is usually `0xFF` but not always, so the reader
+does not require it. A box batch is `0x130` bytes and
 stores center XYZ, a `3x3` basis, and half extents XYZ. A sphere batch is
 `0x80` bytes and stores center XYZ plus radius. Capsule and cylinder batches
 are `0xB0` bytes and store two endpoints plus radius.
@@ -277,7 +287,9 @@ The importer emits one reusable mesh per prototype and one instance per
 non-empty record. Degenerate and duplicate face words are no-op source data;
 they are removed before Blender mesh validation, with original and discarded
 counts retained as mesh metadata. Prototypes containing no valid faces are
-skipped with an explicit per-resource warning.
+skipped with an explicit per-resource warning. A region whose `0x2900` header
+is all zero is empty. Terrain and Tie records may share one prototype; its mesh
+is then labelled `SHARED`. A malformed region is skipped with a warning.
 
 ### Vertices
 
@@ -392,7 +404,7 @@ whole-disc survey.
 |---|---|---|
 | Header and control layout | Both paths use the stored packed stride, round non-packed strides to `0x80`, and treat additive header bone counts as subset counts while sizing control arrays from the full skeleton. | Match |
 | Track-mask marker | InsomniaToolset asserts that bits 0..1 equal `2`. All 301,565 sampled masks use that marker; this importer now rejects invalid markers, kinds, components, and bone indices with a format error. | Match, with explicit validation |
-| Rotation reconstruction | Both seed partial quaternion tracks from the reference quaternion and normalize after replacing animated components. No negative adjacent quaternion dot products occurred in the 2,585 sampled clips, so no additional hemisphere rewrite is currently justified. | Match |
+| Rotation reconstruction | Both seed partial quaternion tracks from the reference quaternion and normalize after replacing animated components. Adjacent keys can still have opposite signs (5 of 47,197 key steps in 18 `bayou` clips, 136 of 18,666 on R3 `mine_traversal_train`). Both signs are the same rotation, but Blender interpolates the four components, so the importer aligns each key's sign with the previous one. | Match, plus sign alignment for Blender |
 | Position/scale component fallback | InsomniaToolset's GLTF decode path does not mark 16-bit position/scale components as present and initializes 8-bit-only tracks without their static reference components. In the sample that would lose 76 dynamic 16-bit position components, 909 static position components, and 4 static scale components; every affected value differs from bind. The importer tracks component presence for both widths and preserves static components. | Intentional difference; raw data favors this importer |
 | Additive composition | InsomniaToolset defines bind rotation multiplication, translation addition, and scale multiplication, but neither inspected GLTF loader calls that helper. The Resistance 2 profile retains the same non-premultiplied bind/delta math for standalone Action playback. Resistance 3 uses a separate decoded profile and matched base-layer bake rather than changing validated R2 clips. | Toolset export gap; game-specific importer adaptation |
 | Blend masks | Both treat zero as excluding an untracked static additive rotation. All 818 sampled additive clips use only `0` and `255`; the nonzero count equals the additive header subset count in every case, and no tracked bone has a zero mask. | Match |
@@ -717,6 +729,8 @@ R2 texture format bytes:
 | `0xA7` | linear DXT3 |
 | `0xA8` | linear DXT5 |
 
+A8R8G8B8 texels are stored as the bytes A, R, G, B.
+
 Uncompressed images use the engine's Morton ordering and are unswizzled.
 
 The global cached archive uses a separate per-TUID layout:
@@ -806,8 +820,12 @@ For packed word `p`, the normal components are
 `signExtend(p[21:11], 11) / 1023`, and
 `signExtend(p[31:22], 10) / 511`, clamped to `-1`. This is the same packed
 normal format used by other V2 geometry. Four consecutive corners share one
-center and normal. Imported card positions remain
-`(center + (size.x, size.y, 0)) * 0.9144`.
+center and normal. Imported card positions are
+`center + (size.x, -size.y, 0)`: card sizes point down, and units match the
+terrain without a yard conversion. The placement record independently stores a
+world bounding sphere at `+0x70`. For `bayou` ground cover
+`0x2A3DED1A7731251B` its center lies `0.394` above the asset origin, which is
+the center of the cards with this sign and scale.
 
 A complete 27-level USA-disc scan found 59 references to 26 unique,
 conflict-free Foliage payloads and 5,147 center records. Every decoded normal
@@ -842,21 +860,25 @@ IGHW contains:
 - `0x3150`: a four-byte per-vertex runtime-remap record.
 
 The header stores vertex and index offset fields at `+0x00`/`+0x04`, the
-index count at `+0x08`, the authored position extent at `+0x18`, and the
+index count at `+0x08`, what appear to be fade distances at `+0x14` and
+`+0x18` (typically `75` and `25`), a bounding sphere at `+0x30`, the center and
+half extents of a bounding box at `+0x40` and `+0x50`, and the
 asset TUID at `+0x28`. Both offsets are zero in every verified R2 and R3
 asset; the bounded reader treats them as byte offsets if present. Each vertex
 has this verified layout:
 
 | Offset | Type | Meaning |
 |---:|---|---|
-| `+0x00` | `i16[3]` | Signed-normalized XYZ position |
+| `+0x00` | `i16[3]` | XYZ position in units of 1/1024 |
 | `+0x06` | `i16` | Raw position-W metadata |
 | `+0x08` | `f16[2]` | UV |
 | `+0x0C` | `f16` | Height-correlated runtime weight |
 | `+0x0E` | `f16` | Reserved zero |
 
-Imported positions are
-`clamp(raw / 32767, -1, 1) * extent * 0.9144`. The former packed `u32`
+Imported positions are `raw / 1024`. On all 133 Shrub payloads in 15 cached R2
+and R3 levels, that reproduces every corner of the stored bounding box within
+1.5 mm. Earlier versions scaled by the value at `+0x18`, which made a Shrub
+smaller or larger depending on its fade distance. The former packed `u32`
 interpretation at `+0x0C` was misleading: every retail record is one finite
 half-float scalar followed by a zero half. It cannot contain a three-component
 normal, tangent, or RGBA color.
@@ -884,9 +906,11 @@ proven.
 Zones use `0x7500` as an eight-byte Shrub TUID lookup and `0x7540` as
 `0x40`-byte placement records. A placement stores position at `+0x00`, scale
 at `+0x0C`, two basis rows at `+0x10` and `+0x20`, and the lookup index at
-`+0x3C`. The third basis row is their cross product and translation is
-converted from yards to meters. All placements of one TUID share a Blender
-mesh datablock.
+`+0x3C`. The third basis row is their cross product. Translation uses the same
+units as terrain and Ties and is not converted. On four R2 and R3 levels the
+median gap between a Shrub and the terrain is `0.001`-`0.091` with the stored
+values, against `0.782`-`11.699` after a yard conversion. All placements of one
+TUID share a Blender mesh datablock.
 
 The real Scotia Co-op regression covers all ten Shrub assets, 2,250 vertices,
 2,538 triangles, and 8,426 placements across three of its nine zones. Every

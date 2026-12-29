@@ -395,6 +395,10 @@ class ResistanceFomReaderTests(unittest.TestCase):
                 self.assertEqual(len(tie.meshes), 1)
                 self.assertEqual(tie.shader_tuids, (0,))
                 np.testing.assert_allclose(
+                    tie.meshes[0].positions,
+                    ((0, 0, 0), (0.9144, 0, 0), (0, 0.9144, 0)),
+                )
+                np.testing.assert_allclose(
                     tie.meshes[0].colors,
                     (
                         (1.0, 1.0, 1.0, 127 / 128),

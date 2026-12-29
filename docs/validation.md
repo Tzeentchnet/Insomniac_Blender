@@ -118,7 +118,8 @@ setting `R2_LEVEL_SOURCE`; Scotia Co-op contains three foliage assets and 200
 placements. The portable `test_shrubs.py` fixture exercises
 the shared R2/R3 `0xB100` geometry, the half-float height weight, the raw
 position-W value, the little-endian `0x3150` remap, invalid reserved values,
-R3's exact zero-extent fallback, and `0x7540` placement records. Scotia Co-op
+a size that does not depend on the fade distance, and `0x7540` placement
+records. Scotia Co-op
 contains ten Shrub assets with 2,250 vertices, 2,538 triangles, and 8,426
 placements.
 
@@ -127,9 +128,12 @@ payloads through the production readers: 20,075 and 15,126 vertices,
 respectively. No duplicate TUID has a conflicting payload. Every trailing
 second half and every `0x3150` padding pair is zero. The height scalar is
 finite and lies in `0.0`-`1.0`; raw Y is its strongest positional correlate
-in every nonconstant payload. The scan also covers the two R3 powerline
-Shrubs whose zero serialized extent uses the independently verified `32.0`
-default.
+in every nonconstant payload.
+
+Placement scale is checked against data the reader does not use. After import,
+RFoM level20 Ties match their level-collision extents at a median ratio of
+`1.000`, TOD Ties match their stored placement spheres, and R2/R3 Shrubs match
+their stored bounding boxes and rest on the terrain.
 
 A separate direct scan of all 54 R2/R3 cached-level archives validates 59 R2
 and 28 R3 Foliage references, covering all 26 and 13 unique payloads without

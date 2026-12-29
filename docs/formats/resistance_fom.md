@@ -139,7 +139,11 @@ Section `0x3400` contains `0x40`-byte Tie V1 headers:
 | `0x10` | `u32` | vertex-buffer byte offset |
 | `0x14` | `u32` | optional secondary UV stream offset |
 | `0x18` | `u16` | authored Tie ID |
-| `0x20` | `vec3` | per-axis position scale |
+| `0x20` | `vec3` | per-axis position scale, in yards |
+
+Positions are `raw * scale * 0.9144`. Placements are converted by the same
+factor, so both must be: each placement's stored bounding sphere is filled by
+the unconverted mesh at a scale of exactly `1.000`.
 
 Tie primitives have stride `0x20`. The material index is at `0x00`, index
 offset/count at `0x04`/`0x08`, vertex count at `0x0A`, and the local

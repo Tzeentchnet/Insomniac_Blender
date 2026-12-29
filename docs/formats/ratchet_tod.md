@@ -159,7 +159,9 @@ header byte offset.
 | `0x0F` | `u8` | mesh count |
 | `0x14` | `u32` | vertex-buffer start in `vertices.dat:0x9000` |
 | `0x18` | `u32` | authored allocation size |
-| `0x20` | `vec3` | per-axis position scale |
+| `0x20` | `vec3` | per-axis position scale, in yards |
+
+Positions are `raw * scale * 0.9144`, the same conversion as the placements.
 
 Tie mesh records use stride `0x40`, static vertices use stride `0x14`, and
 the level-global shader index is at mesh offset `0x28`. Indices address
@@ -328,7 +330,8 @@ descriptor, non-finite transforms, and unreferenced raw instances.
 TOD has one logical zone per level.
 
 - `main.dat:0x9240` contains `0x80`-byte Tie placements. The row-major matrix
-  begins at `0x00`; the Tie header offset is at `0x50`.
+  begins at `0x00`, a world bounding sphere at `0x40`, and the Tie header
+  offset is at `0x50`. Translations are converted from yards.
 - `main.dat:0x9340` contains `0xE0`-byte foliage placements. The row-major
   matrix begins at `0x00`, and the matching `0xA200` descriptor pointer is at
   `0xC4`.

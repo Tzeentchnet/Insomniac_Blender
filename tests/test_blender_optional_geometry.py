@@ -39,6 +39,7 @@ if bpy is not None:
     from insomniac_asset_io.core.collision import (
         CollisionMesh as LevelCollisionMesh,
     )
+    from insomniac_asset_io.core.errors import FormatError
     from insomniac_asset_io.games.old_engine_cubemaps import (
         EnvironmentCubemap,
     )
@@ -603,6 +604,86 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
         tie = tuple(level_collection.children["Static Props"].objects)[0]
 
         self.assertEqual(tie["insomniac_lightmap_index"], 17)
+
+    def test_placements_keep_shear(self) -> None:
+        plain = np.eye(4, dtype=np.float32)
+        plain[:3, 3] = (10.0, 20.0, 30.0)
+        sheared = plain.copy()
+        sheared[:3, :3] = ((2.0, 0.5, 0.0), (0.0, 1.0, 0.0), (0.0, 0.3, -1.0))
+        reader = _LevelReader()
+        reader.zones[0].tie_instances = [
+            PlacedInstance(
+                asset_tuid=3,
+                instance_tuid=30 + index,
+                name=name,
+                matrix=matrix,
+            )
+            for index, (name, matrix) in enumerate(
+                (("Plain", plain), ("Sheared", sheared))
+            )
+        ]
+
+        result = import_level(
+            bpy.context,
+            reader,
+            LevelImportOptions(
+                materials=False,
+                terrain=False,
+                ties=True,
+                vegetation=False,
+                gameplay=False,
+                convert_axes=False,
+            ),
+            source_path="fixture",
+        )
+        bpy.context.view_layer.update()
+        ties = {
+            obj.name: obj
+            for obj in result.root.users_collection[0]
+            .children["Static Props"]
+            .objects
+        }
+
+        for name, matrix in (("Plain", plain), ("Sheared", sheared)):
+            np.testing.assert_allclose(
+                np.asarray(ties[name].matrix_world),
+                matrix,
+                atol=1e-5,
+            )
+            np.testing.assert_allclose(
+                tuple(ties[name].location),
+                (10.0, 20.0, 30.0),
+            )
+        np.testing.assert_array_equal(
+            np.asarray(ties["Plain"].matrix_parent_inverse),
+            np.eye(4),
+        )
+
+    def test_level_import_survives_unreadable_collision(self) -> None:
+        reader = _LevelReader()
+
+        def fail():
+            raise FormatError("fixture collision is malformed")
+
+        reader.read_level_collision = fail
+        result = import_level(
+            bpy.context,
+            reader,
+            LevelImportOptions(
+                materials=False,
+                terrain=False,
+                vegetation=False,
+                gameplay=False,
+                collision_geometry=True,
+                convert_axes=False,
+            ),
+            source_path="fixture",
+        )
+
+        self.assertIn(
+            "Level collision skipped: fixture collision is malformed",
+            result.warnings,
+        )
 
     def test_level_collision_reuses_meshes_and_persists_metadata(self) -> None:
         reader = _LevelReader()

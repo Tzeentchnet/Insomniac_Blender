@@ -523,9 +523,9 @@ variants occur:
 
 Level-local IDs `0x4FC58D4F` and `0x116431D2` both resolve to source texture
 TUID `0xEB23A2284FC58D4F`. It is a 256x256, nine-mip format-`0x05`
-A8R8G8B8 map. Decoded channel minima are `(36, 0, 3, 0)`, maxima are
+A8R8G8B8 map. Decoded channel minima are `(3, 0, 36, 0)`, maxima are
 `(255, 148, 255, 116)`, and the mip-zero RGBA SHA-256 is
-`e6d1439f0a59e67544421f79b20bf7c9581711976cbde801c48cccbb2623440e`.
+`edd30bcdd5994230e28d4553d442a60a387d639350a6eaf178e47ecd3ca3a179`.
 
 All three fragment specializations sample slot eight twice. The first sample's
 result is scaled by `0.75`; a second coordinate uses a zero-valued inline
@@ -654,17 +654,9 @@ approximation remains explicit and inspectable.
 
 ## Collision
 
-Resistance 3 Moby triangle-collision prototypes use both `256` and `257` in
-the quantization-marker field at prototype `+0x84`. Both variants retain the
-same verified group-of-eight vertex layout, `/ 1024` position conversion,
-face words, header-relative section lengths, and bounds checks. Marker `257`
-is also verified in Resistance 2 on the Chimeran Shuttle, whose physical
-layout is identical but whose lengths are measured from `+0x90`. The shared
-reader accepts both exact length conventions for both games.
-
-The marker-`257` variant was verified on unrelated Resistance 3 assets with 8
-and 70 vertices and on every Moby referenced by the tested
-`haven_town_defense` archive.
+Resistance 3 Moby triangle-collision prototypes use the rigid and bone-local
+layouts documented in [Resistance 2 format notes](resistance_2.md#collision),
+selected by the marker at prototype `+0x84`. Neither needs an R3 override.
 
 Regional R3 `collision.dat` uses the complete R2 `0x2900` level-collision
 layout documented in
@@ -698,9 +690,10 @@ sprite-center byte offset at `+0x50`, and LOD ranges beginning at `+0x58`.
 Each range remains `(u16 cornerBegin, u16 cornerEnd, f32 threshold)`.
 The `0x08`-byte half-float corner and `0x0E`-byte center records match R2:
 four consecutive corners share one center, and imported positions are
-`(center + (size.x, -size.y, 0)) * 0.9144`. V3's vertical corner sign is the
-opposite of R2; using the R2 sign places the card tops on the terrain and
-extends the foliage downward. Only the first authored LOD is expanded.
+`center + (size.x, -size.y, 0)`, as in R2. The placement's world bounding
+sphere at `+0x40` confirms the units: on seven of the ten multi-card assets
+checked, its center matches the center of the unconverted cards within 0.06.
+Only the first authored LOD is expanded.
 
 The shared center record includes the same big-endian `R11G11B10`
 signed-normalized authored normal and two opaque runtime `u16` words
@@ -724,19 +717,15 @@ while forcing masked alpha; both decoded albedos contain the full `0`-`255`
 alpha range.
 
 Shrubs retain R2's `0xB100`/`0xB300`/`0xB400` standalone geometry and
-`0x7500`/`0x7540` zone placement layouts. The same signed-normalized vertex
+`0x7500`/`0x7540` zone placement layouts. The same `raw / 1024` vertex
 scaling, source `0x5600` masked shader, and two-row placement basis therefore
 apply without a V3 override. `mine_traversal_train` contains six Shrub assets
 with 394 vertices, 356 triangles, and 661 placements; every placement resolves
 to one of those six TUIDs.
 
-Two R3 powerline Shrubs store zero in the ordinary header `+0x18` extent:
-`0xD6318617D6281400` and `0x2F55AF72D6E181F8`. Their raw position bounds and
-serialized bounding spheres independently resolve the missing extent to the
-R3 default `32.0`. For example, applying `32 / 32767` to the first asset's
-raw Z range places its midpoint at `8.495`, matching the header sphere's
-`8.495` Z center. The R3 reader uses that default only for an exact zero;
-positive authored extents retain the shared R2 path.
+Two R3 powerline Shrubs, `0xD6318617D6281400` and `0x2F55AF72D6E181F8`, store
+zero at header `+0x18`. That field is a fade distance rather than a position
+extent, so they need no special case.
 
 A scan of all 27 R3 cached-level archives found 215 Shrub references to 70
 unique, conflict-free payloads containing 15,126 vertices and 14,760

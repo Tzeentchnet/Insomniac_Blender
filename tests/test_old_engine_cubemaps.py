@@ -28,8 +28,8 @@ def _main(*, cube_bit: bool = True, location: int = 2) -> IghwFile:
     stride = face_stride(size, 2, 0x85)
     resident = bytearray(6 * stride)
     for face, (r, g, b) in enumerate(FACE_COLOURS):
-        # Decoder byte order is A, B, G, R; uniform faces ignore swizzling.
-        texel = bytes((255, b, g, r))
+        # Big-endian ARGB words; uniform faces ignore swizzling.
+        texel = bytes((255, r, g, b))
         resident[face * stride : face * stride + size * size * 4] = (
             texel * (size * size)
         )

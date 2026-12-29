@@ -68,6 +68,7 @@ _LINEAR_INTERPOLATION = (
     .value
 )
 _ACTION_VALUE_EPSILON = 1e-6
+_SHEAR_EPSILON = 1e-4
 _TIE_LIGHTMAP_ATLAS_DOWNSAMPLE = 4
 _TIE_LIGHTMAP_ATLAS_PADDING = 2
 _TIE_LIGHTMAP_ATLAS_WIDTHS = (4096, 8192)
@@ -4036,9 +4037,7 @@ def _import_level_collision(
             group_collection,
         )
         obj.parent = root
-        obj.matrix_local = Matrix(
-            np.asarray(instance.matrix, dtype=np.float64).tolist()
-        )
+        _set_local_matrix(obj, instance.matrix)
         obj["insomniac_collision_kind"] = "LEVEL_MESH"
         obj["insomniac_collision_mesh_id"] = instance.mesh_id
         obj["insomniac_collision_source_group"] = instance.source_group
@@ -4459,12 +4458,15 @@ def import_level(
                 "collision geometry"
             )
         else:
-            _import_level_collision(
-                collection,
-                root,
-                read_level_collision(),
-                result,
-            )
+            try:
+                _import_level_collision(
+                    collection,
+                    root,
+                    read_level_collision(),
+                    result,
+                )
+            except InsomniacError as exc:
+                warnings.append(f"Level collision skipped: {exc}")
 
     if options.environment:
         read_environment = getattr(reader, "read_level_environment", None)
@@ -5677,6 +5679,7 @@ def _create_actions(
                 )
                 scales[frame_index, bone_index] = pose_bone.scale
 
+        _align_quaternion_signs(rotations, clip.animated_bones)
         location_defaults, location_constants = _action_curve_masks(
             locations,
             (0.0, 0.0, 0.0),
@@ -5739,6 +5742,28 @@ def _create_actions(
     context.scene.frame_set(original_frame)
     context.view_layer.update()
     return len(clips)
+
+
+def _align_quaternion_signs(
+    rotations: np.ndarray,
+    animated_bones: np.ndarray,
+) -> None:
+    """Keep each key in the same hemisphere as the one before, in place.
+
+    ``q`` and ``-q`` are one rotation, and Blender picks the sign per key when
+    it decomposes a pose matrix. Interpolating between opposite signs swings a
+    bone through a wrong pose whenever a frame falls between two keys. Rows of
+    bones that are not animated are uninitialized and stay untouched.
+    """
+
+    animated = np.flatnonzero(animated_bones)
+    if len(rotations) < 2 or not len(animated):
+        return
+    keys = rotations[:, animated]
+    dots = np.sum(keys[1:] * keys[:-1], axis=-1)
+    signs = np.cumprod(np.where(dots < 0.0, -1.0, 1.0), axis=0)
+    keys[1:] *= signs[..., None]
+    rotations[:, animated] = keys
 
 
 def _action_curve_masks(
@@ -5858,6 +5883,33 @@ def _required_bone_order(
     return [index for index in order if index in required]
 
 
+def _set_local_matrix(obj: bpy.types.Object, matrix: np.ndarray) -> None:
+    """Set a parent-relative matrix without losing shear.
+
+    Blender stores an object transform as location, rotation, and scale, so
+    assigning a sheared matrix drops the shear. Only then, the remainder goes
+    into the parent inverse; the transform fields stay meaningful.
+    """
+
+    values = np.asarray(matrix, dtype=np.float64)
+    obj.matrix_local = Matrix(values.tolist())
+    lengths = np.linalg.norm(values[:3, :3], axis=0)
+    if not np.all(lengths):
+        return
+    axes = values[:3, :3] / lengths
+    shear = max(
+        abs(axes[:, 0] @ axes[:, 1]),
+        abs(axes[:, 0] @ axes[:, 2]),
+        abs(axes[:, 1] @ axes[:, 2]),
+    )
+    if shear <= _SHEAR_EPSILON:
+        return
+    basis = np.asarray(obj.matrix_basis, dtype=np.float64)
+    obj.matrix_parent_inverse = Matrix(
+        (values @ np.linalg.inv(basis)).tolist()
+    )
+
+
 def _create_instance_object(
     collection: bpy.types.Collection,
     instance: PlacedInstance,
@@ -5870,7 +5922,7 @@ def _create_instance_object(
     obj = bpy.data.objects.new(name, mesh)
     collection.objects.link(obj)
     obj.parent = root
-    obj.matrix_local = Matrix(np.asarray(instance.matrix, dtype=np.float64).tolist())
+    _set_local_matrix(obj, instance.matrix)
     obj["insomniac_asset_tuid"] = f"0x{instance.asset_tuid:016X}"
     obj["insomniac_instance_tuid"] = f"0x{instance.instance_tuid:016X}"
     obj["insomniac_asset_kind"] = kind
@@ -6097,7 +6149,7 @@ def _create_gameplay_empty(
     obj = bpy.data.objects.new(_safe_name(name), None)
     collection.objects.link(obj)
     obj.parent = root
-    obj.matrix_local = Matrix(np.asarray(matrix, dtype=np.float64).tolist())
+    _set_local_matrix(obj, matrix)
     obj.empty_display_type = display_type
     obj.empty_display_size = display_size
     _tag_gameplay_object(

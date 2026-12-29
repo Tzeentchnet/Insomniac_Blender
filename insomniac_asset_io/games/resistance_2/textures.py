@@ -153,7 +153,9 @@ def _decode_a8r8g8b8(
 ) -> np.ndarray:
     pixels = _require_pixels(raw, width, height, 4)
     source = np.frombuffer(raw, dtype=np.uint8, count=pixels * 4).reshape(-1, 4)
-    rgba = source[:, [3, 2, 1, 0]].copy()
+    # RSX CELL_GCM_TEXTURE_A8R8G8B8 is a big-endian ARGB word. Retail
+    # descriptors use the identity remap (0xAAE4).
+    rgba = source[:, [1, 2, 3, 0]].copy()
     if swizzled:
         return _unswizzle(rgba, width, height)
     return rgba.reshape(height, width, 4)

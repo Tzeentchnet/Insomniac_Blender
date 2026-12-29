@@ -520,10 +520,11 @@ class ResistanceFomReader(RatchetTodReader):
         mesh_table = self.main.u32(base)
         mesh_count = self.main.u16(base + 0x08)
         vertex_start = self.main.u32(base + 0x10)
+        # Geometry and placements are both authored in yards.
         scale = np.asarray(
             self.main.vec3(base + 0x20),
             dtype=np.float32,
-        )
+        ) * YARD_TO_METERS
         if mesh_count > MAX_MESHES:
             raise FormatError(
                 f"Tie_{tuid:08X}: unreasonable mesh count {mesh_count}"

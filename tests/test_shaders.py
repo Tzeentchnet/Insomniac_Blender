@@ -20,6 +20,7 @@ from insomniac_asset_io.games.resistance_2.formats import (
     TextureInfo,
 )
 from insomniac_asset_io.games.resistance_2.reader import Resistance2Reader
+from insomniac_asset_io.games.resistance_3.reader import Resistance3Reader
 
 
 SHADER_TUID = 0x1234_5678_90AB_CDEF
@@ -362,7 +363,16 @@ class ShaderTests(unittest.TestCase):
             offset=second.info.offset,
             length=second.info.length,
         )
-        reader = Resistance2Reader.__new__(Resistance2Reader)
+        # Siblings must open with the active game's reader: R3 shader layouts
+        # do not parse as R2.
+        class SiblingReader(Resistance3Reader):
+            def __init__(self, source):
+                self.source = source
+
+            def read_texture(self, _texture_id):
+                return self.source
+
+        reader = SiblingReader.__new__(SiblingReader)
         paths = (
             Path("owner_a/level_cached.psarc"),
             Path("owner_b/level_cached.psarc"),
@@ -370,29 +380,13 @@ class ShaderTests(unittest.TestCase):
         reader._sibling_texture_index = {texture_id: paths}
         reader.warnings = []
         contexts = []
-        siblings = []
         for texture in (first, second):
             context = mock.MagicMock()
-            context.__enter__.return_value = object()
+            context.__enter__.return_value = texture
             contexts.append(context)
-            sibling = mock.Mock()
-            sibling.read_texture.return_value = texture
-            siblings.append(sibling)
 
-        read_sibling = Resistance2Reader._read_sibling_texture
-        with (
-            patch.object(
-                GameSource,
-                "open",
-                side_effect=contexts,
-            ),
-            patch(
-                "insomniac_asset_io.games.resistance_2.reader."
-                "Resistance2Reader",
-                side_effect=siblings,
-            ),
-        ):
-            actual = read_sibling(reader, texture_id)
+        with patch.object(GameSource, "open", side_effect=contexts):
+            actual = reader._read_sibling_texture(texture_id)
 
         self.assertIs(actual, first)
 

@@ -461,6 +461,10 @@ queue. The modal worker reports progress and supports cancellation before its
 atomic commit. Older schema-1 R2/R3 caches are migrated one level at a time
 when those levels are regenerated.
 
+Cached assets record a fingerprint of the importer that built them.
+Regenerating a level after updating the extension rebuilds its assets instead
+of reusing them. Existing caches keep their old contents until then.
+
 Generated models, packed textures, and previews are local derivatives of the
 user's game data. They are intentionally excluded from extension packages and
 must not be redistributed.

@@ -6,6 +6,7 @@ import shutil
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -910,6 +911,27 @@ def _manifest_options(
     }
 
 
+@lru_cache(maxsize=1)
+def _importer_fingerprint() -> str:
+    """Hash the add-on's own source, so an update rebuilds cached assets.
+
+    Cached files store decoded output. Without this, regenerating a level
+    after an importer fix would keep every asset the old code wrote.
+    """
+
+    package = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for path in sorted(
+        package.rglob("*.py"),
+        key=lambda item: item.relative_to(package).as_posix(),
+    ):
+        digest.update(path.relative_to(package).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def _generation_signature(
     adapter: GameAdapter,
     kind: AssetKind,
@@ -943,6 +965,7 @@ def _generation_signature(
         )
     payload = {
         "schema_version": ASSET_CACHE_SCHEMA_VERSION,
+        "importer": _importer_fingerprint(),
         "game": adapter.id,
         "kind": kind.name,
         "source": {

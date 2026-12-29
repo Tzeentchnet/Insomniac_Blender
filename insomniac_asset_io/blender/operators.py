@@ -1312,11 +1312,13 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
                 self._update_progress(context, progress)
             report = job.poll()
         except InsomniacError as exc:
+            self._abandon_job(job)
             self._finish_modal(context)
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         except Exception as exc:
             LOGGER.exception("Unexpected Asset Browser cache failure")
+            self._abandon_job(job)
             self._finish_modal(context)
             self.report(
                 {"ERROR"},
@@ -1369,6 +1371,15 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
                     "Could not stop Asset Browser cache job during cleanup"
                 )
         self._finish_modal(context)
+
+    @staticmethod
+    def _abandon_job(job) -> None:
+        """Stop a worker the UI no longer tracks, unless it is committing."""
+
+        try:
+            job.cancel()
+        except Exception:
+            LOGGER.exception("Could not stop the abandoned Asset Browser cache job")
 
     def _update_progress(
         self,

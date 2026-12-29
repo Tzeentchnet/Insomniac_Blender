@@ -111,7 +111,7 @@ FOLIAGE_CENTER_STRIDE = 0x0E
 FOLIAGE_SHADER_TUID_BASE = 1 << 64
 SHRUB_VERTEX_STRIDE = 0x10
 SHRUB_INSTANCE_STRIDE = 0x40
-YARD_TO_METERS = np.float32(0.9144)
+SHRUB_POSITION_SCALE = np.float32(1.0 / 1024.0)
 
 
 def _decode_vertex_colors(purposes: np.ndarray) -> np.ndarray:
@@ -174,10 +174,8 @@ class Resistance2Reader:
     material_emission_uses_albedo = True
     material_emission_disabled_control_mask = 0
     material_luminance_alpha_shader_tuids: frozenset[int] = frozenset()
-    collision_quantization_markers = (256, 257)
     animation_profile = AnimationProfile.RESISTANCE_2
     foliage_descriptor_min_length = 0x6C
-    foliage_corner_y_sign = 1.0
     foliage_instance_stride = FOLIAGE_INSTANCE_STRIDE
     foliage_instance_lookup_offset = 0x94
     terrain_position_offset = 0x60
@@ -220,6 +218,16 @@ class Resistance2Reader:
             dict[int, TextureInfo],
         ] = {}
         self.warnings: list[str] = []
+
+    def _warn(self, message: str) -> None:
+        LOGGER.warning(message)
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+    def consume_import_warnings(self) -> tuple[str, ...]:
+        warnings = tuple(self.warnings)
+        self.warnings.clear()
+        return warnings
 
     def _find_level_resource(self, filename: str) -> str:
         suffix = "/" + filename.casefold()
@@ -493,19 +501,29 @@ class Resistance2Reader:
                             ),
                         )
                     )
-        collision_primitives = (
-            self._read_collision_primitives(
-                ighw,
-                collision_primitive_offset,
-            )
-            if collision_primitive_offset
-            else ()
-        )
-        collision_meshes = (
-            (self._read_collision_mesh(ighw, collision_mesh_offset),)
-            if collision_mesh_offset
-            else ()
-        )
+        # Collision is an optional helper. A variant we cannot read must not
+        # cost the user the visible model.
+        collision_primitives: tuple[CollisionPrimitive, ...] = ()
+        if collision_primitive_offset:
+            try:
+                collision_primitives = self._read_collision_primitives(
+                    ighw,
+                    collision_primitive_offset,
+                )
+            except FormatError as exc:
+                self._warn(f"{name}: collision primitives skipped: {exc}")
+        collision_meshes: tuple[CollisionMesh, ...] = ()
+        if collision_mesh_offset:
+            try:
+                collision_meshes = (
+                    self._read_collision_mesh(
+                        ighw,
+                        collision_mesh_offset,
+                        skeleton,
+                    ),
+                )
+            except FormatError as exc:
+                self._warn(f"{name}: collision mesh skipped: {exc}")
         return MobyAsset(
             tuid=tuid,
             name=name,
@@ -662,6 +680,7 @@ class Resistance2Reader:
         cls,
         ighw: IghwFile,
         offset: int,
+        skeleton: Skeleton | None = None,
     ) -> CollisionMesh:
         ighw.require(offset, 0xA0)
         vertex_count = ighw.u16(offset + 0x80)
@@ -671,11 +690,10 @@ class Resistance2Reader:
         vertex_section_length = ighw.u16(offset + 0x88)
         total_data_length = ighw.u16(offset + 0x8C)
 
-        if (
-            vertex_group_width != 16
-            or quantization_scale
-            not in cls.collision_quantization_markers
-        ):
+        # 0x0100 is a rigid mesh in Moby space. A nonzero low byte marks a
+        # mesh whose vertices are local to bones; its exact value is unknown.
+        skinned = quantization_scale != 0x100
+        if vertex_group_width != 16 or quantization_scale >> 8 != 1:
             raise FormatError(
                 f"{ighw.label}: unsupported collision mesh layout "
                 f"group_width={vertex_group_width}, "
@@ -692,19 +710,18 @@ class Resistance2Reader:
                 f"{face_count}"
             )
 
+        collision_data_offset = offset + 0x80
         group_count = (vertex_count + 7) // 8
-        header_relative_vertex_length = 0x20 + group_count * 0x30
-        payload_relative_vertex_length = 0x10 + group_count * 0x30
-        if vertex_section_length == header_relative_vertex_length:
-            collision_data_offset = offset + 0x80
-        elif vertex_section_length == payload_relative_vertex_length:
-            collision_data_offset = offset + 0x90
-        else:
+        expected_vertex_length = 0x20 + (
+            (vertex_count * 6 + 0x0F) & ~0x0F
+            if skinned
+            else group_count * 0x30
+        )
+        if vertex_section_length != expected_vertex_length:
             raise FormatError(
                 f"{ighw.label}: collision vertex section is "
                 f"{vertex_section_length} bytes, expected "
-                f"{header_relative_vertex_length} or "
-                f"{payload_relative_vertex_length}"
+                f"{expected_vertex_length}"
             )
         required_data_length = vertex_section_length + face_count * 4
         aligned_data_length = (required_data_length + 0x0F) & ~0x0F
@@ -723,18 +740,28 @@ class Resistance2Reader:
         ).astype(np.int64)
         positions = np.empty((vertex_count, 3), dtype=np.float32)
         vertices_offset = offset + 0xA0
-        for group_index in range(group_count):
-            group = np.frombuffer(
+        if skinned:
+            deltas = np.frombuffer(
                 ighw.data,
                 dtype=ighw.endian + "u2",
-                count=24,
-                offset=vertices_offset + group_index * 0x30,
-            ).reshape((3, 8)).T
-            start = group_index * 8
-            end = min(start + 8, vertex_count)
-            positions[start:end] = (
-                base_position + group[: end - start].astype(np.int64)
-            ) / 1024.0
+                count=vertex_count * 3,
+                offset=vertices_offset,
+            ).reshape((vertex_count, 3))
+            positions[:] = (base_position + deltas.astype(np.int64)) / 1024.0
+            cls._place_collision_vertices(ighw, offset, positions, skeleton)
+        else:
+            for group_index in range(group_count):
+                group = np.frombuffer(
+                    ighw.data,
+                    dtype=ighw.endian + "u2",
+                    count=24,
+                    offset=vertices_offset + group_index * 0x30,
+                ).reshape((3, 8)).T
+                start = group_index * 8
+                end = min(start + 8, vertex_count)
+                positions[start:end] = (
+                    base_position + group[: end - start].astype(np.int64)
+                ) / 1024.0
 
         face_offset = collision_data_offset + vertex_section_length
         face_words = np.frombuffer(
@@ -760,6 +787,53 @@ class Resistance2Reader:
             indices=indices,
             face_types=(face_words >> 27).astype(np.uint8),
         )
+
+    @staticmethod
+    def _place_collision_vertices(
+        ighw: IghwFile,
+        offset: int,
+        positions: np.ndarray,
+        skeleton: Skeleton | None,
+    ) -> None:
+        """Move bone-local collision vertices into Moby space, in place.
+
+        The table at header ``+0x0A`` is ``u16 bone_count``, two ``u16``
+        offsets relative to the table, then the bone and vertex-count lists.
+        Consecutive vertex runs belong to consecutive bones.
+        """
+
+        if skeleton is None:
+            raise FormatError(
+                f"{ighw.label}: bone-local collision mesh has no skeleton"
+            )
+        table = offset + 0x80 + ighw.u16(offset + 0x8A)
+        ighw.require(table, 6, purpose="collision bone table")
+        bone_count = ighw.u16(table)
+        bones = table + ighw.u16(table + 0x02)
+        counts = table + ighw.u16(table + 0x04)
+        ighw.require(bones, bone_count * 2, purpose="collision bone list")
+        ighw.require(counts, bone_count * 2, purpose="collision bone counts")
+        runs = [
+            (ighw.u16(bones + index * 2), ighw.u16(counts + index * 2))
+            for index in range(bone_count)
+        ]
+        if sum(count for _bone, count in runs) != len(positions):
+            raise FormatError(
+                f"{ighw.label}: collision bone runs cover "
+                f"{sum(count for _bone, count in runs)} of "
+                f"{len(positions)} vertices"
+            )
+        start = 0
+        for bone_index, count in runs:
+            if bone_index >= skeleton.bone_count:
+                raise FormatError(
+                    f"{ighw.label}: collision mesh references bone "
+                    f"{bone_index}, but only {skeleton.bone_count} exist"
+                )
+            matrix = skeleton.bind_world[bone_index]
+            run = positions[start : start + count]
+            run[:] = run @ matrix[:3, :3].T + matrix[:3, 3]
+            start += count
 
     @staticmethod
     def _read_bone_map(
@@ -1028,8 +1102,8 @@ class Resistance2Reader:
             center_stride=FOLIAGE_CENTER_STRIDE,
             endian=ighw.endian,
             label=ighw.label,
-            position_scale=YARD_TO_METERS,
-            corner_y_sign=self.foliage_corner_y_sign,
+            position_scale=np.float32(1.0),
+            corner_y_sign=-1.0,
             decode_authored_metadata=True,
         )
         foliage_shader_tuid = (
@@ -1054,7 +1128,6 @@ class Resistance2Reader:
         vertex_offset = ighw.u32(base)
         index_offset = ighw.u32(base + 0x04)
         index_count = ighw.u32(base + 0x08)
-        position_extent = self._shrub_position_extent(ighw, base)
         header_tuid = ighw.u64(base + 0x28)
         actual_tuid = header_tuid or tuid
         if index_count > MAX_SHRUB_INDICES:
@@ -1067,10 +1140,6 @@ class Resistance2Reader:
             )
         if not index_count:
             return TieAsset(tuid=actual_tuid, meshes=[], shader_tuids=())
-        if not np.isfinite(position_extent) or position_extent <= 0.0:
-            raise FormatError(
-                f"{ighw.label}: invalid position extent {position_extent!r}"
-            )
 
         vertex_section = ighw.require_section(SECT_SHRUB_VERTICES)
         index_section = ighw.require_section(SECT_SHRUB_INDICES)
@@ -1095,12 +1164,7 @@ class Resistance2Reader:
             offset=vertex_base,
             strides=(SHRUB_VERTEX_STRIDE, 2),
         ).astype(np.float32)
-        positions = np.clip(
-            positions / np.float32(32767.0),
-            np.float32(-1.0),
-            np.float32(1.0),
-        )
-        positions *= np.float32(position_extent) * YARD_TO_METERS
+        positions *= SHRUB_POSITION_SCALE
         uvs = np.ndarray(
             shape=(vertex_count, 2),
             dtype=ighw.endian + "f2",
@@ -1192,13 +1256,6 @@ class Resistance2Reader:
             ],
             shader_tuids=shader_tuids,
         )
-
-    @staticmethod
-    def _shrub_position_extent(
-        ighw: IghwFile,
-        base: int,
-    ) -> float:
-        return ighw.f32(base + 0x18)
 
     @staticmethod
     def _foliage_sprite_layout(
@@ -2128,7 +2185,7 @@ class Resistance2Reader:
         for archive_path in self.source.sibling_level_archives():
             try:
                 with GameSource.open(archive_path) as source:
-                    sibling = Resistance2Reader(source)
+                    sibling = type(self)(source)
                     for texture_id in sibling.texture_infos:
                         by_id.setdefault(texture_id, []).append(archive_path)
                     for texture_id, paths in (
@@ -2166,7 +2223,7 @@ class Resistance2Reader:
         for archive_path in archive_paths:
             try:
                 with GameSource.open(archive_path) as source:
-                    sibling = Resistance2Reader(source)
+                    sibling = type(self)(source)
                     textures.append(sibling.read_texture(texture_id))
                     locations.append(archive_path)
             except InsomniacError as exc:
@@ -2255,12 +2312,15 @@ class Resistance2Reader:
         meshes = []
         instances = []
         for path in paths:
-            scene = decode_level_collision_resource(
-                IghwFile(self.source.read(path), label=path),
-                resource_path=path,
-                quantization_markers=self.collision_quantization_markers,
-                warnings=self.warnings,
-            )
+            try:
+                scene = decode_level_collision_resource(
+                    IghwFile(self.source.read(path), label=path),
+                    resource_path=path,
+                    warnings=self.warnings,
+                )
+            except FormatError as exc:
+                self._warn(f"Level collision region skipped: {exc}")
+                continue
             meshes.extend(scene.meshes)
             instances.extend(scene.instances)
         return LevelCollisionScene(
@@ -2744,7 +2804,7 @@ class Resistance2Reader:
             matrix[:3, :3] = (
                 np.stack((row_x, row_y, row_z)).T * scale
             )
-            matrix[:3, 3] = position * YARD_TO_METERS
+            matrix[:3, 3] = position
             asset_tuid = ighw.u64(
                 lookup_section.offset + shrub_index * 8
             )

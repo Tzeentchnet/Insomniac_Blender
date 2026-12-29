@@ -22,6 +22,7 @@ MAX_COLLISION_PRIMITIVES = 65_535
 _INSTANCE_STRIDE = 0x80
 _INSTANCE_FLAG_WORLD = 0x00
 _INSTANCE_FLAG_TIE = 0x20
+_TRIANGLE_MARKER = 0x100
 _PRIMITIVE_KINDS = (4, 5, 6, 8)
 _PRIMITIVE_BATCH_SIZES = {
     4: 0x130,
@@ -65,7 +66,6 @@ def decode_level_collision_resource(
     ighw: IghwFile,
     *,
     resource_path: str,
-    quantization_markers: tuple[int, ...] = (256, 257),
     warnings: list[str] | None = None,
 ) -> CollisionScene:
     if ighw.endian != ">":
@@ -90,6 +90,10 @@ def decode_level_collision_resource(
     prototype_relative = ighw.u32(base + 0x08)
     prototype_length = ighw.u32(base + 0x0C)
 
+    if not any(ighw.bytes(base, 0x20)):
+        # Retail R3 lobby: the region exists but holds no collision.
+        LOGGER.info("%s: level collision region is empty", ighw.label)
+        return CollisionScene()
     if tuid_table_length % 0x80:
         raise FormatError(
             f"{ighw.label}: collision TUID table length "
@@ -146,7 +150,7 @@ def decode_level_collision_resource(
     prototypes = base + prototype_relative
     meshes: dict[int, CollisionMesh | None] = {}
     prototype_extents: dict[int, int] = {}
-    prototype_flags: dict[int, int] = {}
+    shared_kinds: dict[int, set[str]] = {}
     instances: list[CollisionInstance] = []
     skipped_instances = 0
     region_name = PurePosixPath(resource_path).parent.name or "collision"
@@ -199,15 +203,6 @@ def decode_level_collision_resource(
                 f"conflicting extents {previous_extent:#x} and "
                 f"{prototype_extent:#x}"
             )
-        previous_flags = prototype_flags.setdefault(
-            prototype_offset,
-            instance_flags,
-        )
-        if previous_flags != instance_flags:
-            raise FormatError(
-                f"{ighw.label}: prototype {prototype_offset:#x} is shared "
-                "between world and Tie collision records"
-            )
 
         matrix, asset_tuid, source_kind, source_group = _instance_transform(
             ighw,
@@ -229,11 +224,11 @@ def decode_level_collision_resource(
                 resource_path=resource_path,
                 region_name=region_name,
                 source_kind=source_kind,
-                quantization_markers=quantization_markers,
             )
             meshes[prototype_offset] = mesh
         else:
             mesh = meshes[prototype_offset]
+        shared_kinds.setdefault(prototype_offset, set()).add(source_kind)
         if mesh is None:
             skipped_instances += 1
             continue
@@ -264,6 +259,11 @@ def decode_level_collision_resource(
                 },
             )
         )
+
+    for prototype_offset, kinds in shared_kinds.items():
+        mesh = meshes[prototype_offset]
+        if mesh is not None and len(kinds) > 1:
+            mesh.source_kind = "SHARED"
 
     skipped_prototypes = sum(mesh is None for mesh in meshes.values())
     if skipped_prototypes:
@@ -366,12 +366,11 @@ def _decode_prototype(
     resource_path: str,
     region_name: str,
     source_kind: str,
-    quantization_markers: tuple[int, ...],
 ) -> CollisionMesh | None:
     ighw.require(offset, extent, purpose="collision prototype read")
     quantization_marker = ighw.u16(offset + 0x04)
     metadata: dict[str, bool | int | float | str]
-    if quantization_marker in quantization_markers:
+    if quantization_marker == _TRIANGLE_MARKER:
         (
             positions,
             indices,
@@ -449,7 +448,6 @@ def _decode_triangle_prototype(
     _require_prototype_range(ighw, offset, extent, 0, 0x20)
     vertex_count = ighw.u16(offset)
     vertex_group_width = ighw.u16(offset + 0x02)
-    quantization_marker = ighw.u16(offset + 0x04)
     face_count = ighw.u16(offset + 0x06)
     vertex_section_length = ighw.u16(offset + 0x08)
     total_data_length = ighw.u16(offset + 0x0C)
@@ -468,11 +466,6 @@ def _decode_triangle_prototype(
         raise FormatError(
             f"{ighw.label}: unsupported level collision vertex group width "
             f"{vertex_group_width}"
-        )
-    if not quantization_marker:
-        raise FormatError(
-            f"{ighw.label}: triangle collision prototype has no "
-            "quantization marker"
         )
 
     group_count = (vertex_count + 7) // 8
@@ -627,11 +620,6 @@ def _decode_primitive_prototype(
                     )
                 if lane >= lane_count:
                     continue
-                if ighw.u8(descriptor + 0x03) != 0xFF:
-                    raise FormatError(
-                        f"{ighw.label}: level collision primitive kind "
-                        f"{kind} has an unexpected bone binding"
-                    )
                 surface_id = ighw.u8(descriptor + 0x01)
                 positions, indices = _primitive_geometry(
                     kind,

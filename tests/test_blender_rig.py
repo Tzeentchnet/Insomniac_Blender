@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sys
 import tempfile
 import unittest
@@ -438,6 +439,71 @@ class BlenderRigTests(unittest.TestCase):
         )
         self.assertTrue(all(bone.select for bone in armature.pose.bones))
         self.assertIsNone(armature.animation_data.action)
+
+    def test_rotation_stays_continuous_between_keys(self) -> None:
+        # A turn through 180 degrees: Blender decomposes the later keys to the
+        # opposite quaternion sign. At 24 fps the 30 fps keys fall between
+        # frames, so whole frames are interpolated.
+        scene = bpy.context.scene
+        original_fps = scene.render.fps
+        self.addCleanup(setattr, scene.render, "fps", original_fps)
+        scene.render.fps = 24
+        collection = self._collection()
+        bind = np.tile(np.identity(4, dtype=np.float32), (2, 1, 1))
+        skeleton = Skeleton(
+            root_bone=0,
+            bones=(
+                Bone(0, -1, 0xFFFF, 0xFFFF),
+                Bone(0, -1, 0xFFFF, 0xFFFF),
+            ),
+            bind_local=bind.copy(),
+            bind_world=bind.copy(),
+            bind_world_inverse=bind.copy(),
+            scale_shift=0,
+            translation_shift=0,
+        )
+        armature = _create_armature(
+            bpy.context,
+            "Turn_Rig",
+            skeleton,
+            collection,
+        )
+        frame_count = 11
+        step = 4.0
+        first = 160.0
+        half = np.radians(first + step * np.arange(frame_count)) / 2.0
+        rotations = np.zeros((frame_count, 2, 4), dtype=np.float32)
+        rotations[:, 0, 2] = np.sin(half)
+        rotations[:, 0, 3] = np.cos(half)
+        rotations[:, 1, 3] = 1.0
+        clip = DecodedClip(
+            name="turn",
+            frame_rate=30.0,
+            looping=False,
+            additive=False,
+            translations=np.zeros((frame_count, 2, 3), dtype=np.float32),
+            rotations_xyzw=rotations,
+            scales=np.ones((frame_count, 2, 3), dtype=np.float32),
+            animated_bones=np.array((True, False)),
+        )
+        _create_actions(bpy.context, armature, skeleton, [clip])
+
+        action = bpy.data.actions["Turn_Rig_turn"]
+        curves = {
+            curve.array_index: curve
+            for curve in action.layers[0].strips[0].channelbags[0].fcurves
+            if curve.data_path == 'pose.bones["bone_000"].rotation_quaternion'
+        }
+        for frame in range(1, 10):
+            with self.subTest(frame=frame):
+                value = [
+                    curves[index].evaluate(frame) if index in curves else 0.0
+                    for index in range(4)
+                ]
+                axis = math.hypot(*value[1:])
+                angle = math.degrees(2.0 * math.atan2(axis, value[0]))
+                expected = first + step * (frame - 1) * 30.0 / 24.0
+                self.assertAlmostEqual(angle % 360.0, expected, places=1)
 
     def test_selected_action_with_missing_slot_moves_rig(self) -> None:
         collection = self._collection()

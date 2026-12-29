@@ -6,6 +6,7 @@ import unittest
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -19,7 +20,12 @@ except ModuleNotFoundError:
 
 
 if bpy is not None:
+    from insomniac_asset_io.blender import (
+        asset_cache_generation,
+        asset_cache_worker,
+    )
     from insomniac_asset_io.blender.asset_cache import (
+        AssetCacheJob,
         AssetCacheOptions,
         _mark_action_asset,
         _mark_asset,
@@ -188,6 +194,55 @@ class BlenderAssetCacheTests(unittest.TestCase):
 
         self.assertTrue(options.source_default_parts)
         self.assertTrue(options.vegetation)
+
+    def test_importer_change_invalidates_cached_assets(self) -> None:
+        adapter = get_game_adapter("RESISTANCE_2")
+        source = {"size": 1, "modified_ns": 2}
+
+        def signature() -> str:
+            return asset_cache_generation._generation_signature(
+                adapter,
+                AssetKind.TIE,
+                source,
+                AssetCacheOptions(),
+            )
+
+        current = signature()
+        self.assertEqual(signature(), current)
+        with mock.patch.object(
+            asset_cache_generation,
+            "_importer_fingerprint",
+            return_value="another importer",
+        ):
+            self.assertNotEqual(signature(), current)
+
+    def test_progress_survives_a_concurrent_reader(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            mock.patch.object(asset_cache_worker, "_PROGRESS_ATTEMPTS", 2),
+        ):
+            path = Path(temporary) / "progress.json"
+            asset_cache_worker._write_progress(path, {"current": 1})
+            # Windows refuses to replace a file that is open for reading.
+            with path.open(encoding="utf-8"):
+                asset_cache_worker._write_progress(path, {"current": 2})
+            asset_cache_worker._write_progress(path, {"current": 3})
+
+            job = AssetCacheJob(
+                process=None,
+                report_path=path,
+                progress_path=path,
+                log_path=path,
+                staging_root=path,
+                started_at=0.0,
+            )
+            self.assertEqual(job.progress(), {"current": 3})
+            with mock.patch.object(
+                Path,
+                "read_text",
+                side_effect=PermissionError,
+            ):
+                self.assertEqual(job.progress(), {"current": 3})
 
     def test_transaction_rolls_back_installed_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

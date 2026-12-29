@@ -3,10 +3,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import traceback
 from pathlib import Path
 
 import bpy
+
+_PROGRESS_ATTEMPTS = 50
+_PROGRESS_RETRY_SECONDS = 0.01
 
 
 def _arguments() -> argparse.Namespace:
@@ -66,11 +70,17 @@ def _write_progress(
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(payload, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    text = json.dumps(payload, sort_keys=True) + "\n"
+    # Windows refuses to replace a file while Blender's UI is reading it.
+    # Progress is informational, so drop an update rather than fail the job.
+    for _attempt in range(_PROGRESS_ATTEMPTS):
+        try:
+            temporary.write_text(text, encoding="utf-8")
+            temporary.replace(path)
+            return
+        except PermissionError:
+            time.sleep(_PROGRESS_RETRY_SECONDS)
+    print(f"Skipped a progress update: {path} is in use", file=sys.stderr)
 
 
 def main() -> int:

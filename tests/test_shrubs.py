@@ -34,7 +34,7 @@ def _write_fixture(
     root: Path,
     *,
     shrub_index: int = 0,
-    position_extent: float = 10.0,
+    fade_end: float = 25.0,
 ) -> None:
     shrub = _ighw(
         0x28C,
@@ -48,9 +48,9 @@ def _write_fixture(
         ),
     )
     vertices = (
-        ((32767, 0, 0, 0), (0.0, 0.0), 0.0),
-        ((0, 32767, 0, 1057), (1.0, 0.0), 0.5),
-        ((0, 0, 32767, 32767), (0.0, 1.0), 1.0),
+        ((1024, 0, 0, 0), (0.0, 0.0), 0.0),
+        ((0, 1024, 0, 1057), (1.0, 0.0), 0.5),
+        ((0, 0, 1024, 32767), (0.0, 1.0), 1.0),
     )
     for index, (position, uv, height_weight) in enumerate(vertices):
         struct.pack_into(
@@ -77,7 +77,7 @@ def _write_fixture(
         0x10000,
         0.3,
         75.0,
-        position_extent,
+        fade_end,
         0.2,
         0,
         0x180,
@@ -144,8 +144,7 @@ class ShrubTests(unittest.TestCase):
                     mesh = asset.meshes[0]
                     np.testing.assert_allclose(
                         mesh.positions,
-                        np.eye(3, dtype=np.float32) * 9.144,
-                        rtol=1e-5,
+                        np.eye(3, dtype=np.float32),
                     )
                     np.testing.assert_allclose(
                         mesh.uvs,
@@ -175,30 +174,27 @@ class ShrubTests(unittest.TestCase):
                     )
                     np.testing.assert_allclose(
                         instance.matrix[:3, 3],
-                        np.asarray((1.0, 2.0, 3.0)) * 0.9144,
+                        (1.0, 2.0, 3.0),
                     )
                     self.assertEqual(zone.unsupported_shrub_instances, 0)
 
-    def test_r3_uses_default_extent_for_zero_extent_shrubs(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            _write_fixture(root, position_extent=0.0)
-
-            with GameSource.open(root) as source:
-                r3_mesh = Resistance3Reader(source).read_shrub(
-                    SHRUB_TUID
-                ).meshes[0]
-            np.testing.assert_allclose(
-                r3_mesh.positions,
-                np.eye(3, dtype=np.float32) * (32.0 * 0.9144),
-                rtol=1e-5,
-            )
-
-            with GameSource.open(root) as source, self.assertRaisesRegex(
-                FormatError,
-                "invalid position extent 0.0",
-            ):
-                Resistance2Reader(source).read_shrub(SHRUB_TUID)
+    def test_shrub_size_does_not_depend_on_fade_distance(self) -> None:
+        for reader_type in (Resistance2Reader, Resistance3Reader):
+            for fade_end in (0.0, 25.0, 40.0):
+                with (
+                    self.subTest(reader=reader_type.game_id, fade=fade_end),
+                    tempfile.TemporaryDirectory() as temporary,
+                ):
+                    root = Path(temporary)
+                    _write_fixture(root, fade_end=fade_end)
+                    with GameSource.open(root) as source:
+                        mesh = reader_type(source).read_shrub(
+                            SHRUB_TUID
+                        ).meshes[0]
+                    np.testing.assert_allclose(
+                        mesh.positions,
+                        np.eye(3, dtype=np.float32),
+                    )
 
     def test_rejects_nonzero_reserved_shrub_vertex_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

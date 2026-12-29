@@ -494,7 +494,7 @@ def _collision_mesh() -> IghwFile:
     data = bytearray(0x120)
     struct.pack_into(">4sHHI", data, 0, b"IGHW", 1, 1, 1)
     struct.pack_into(">IIII", data, 0x20, 0xDA00, 0x40, 1, 0xE0)
-    struct.pack_into(">6H", data, 0xC0, 8, 16, 257, 1, 0x50, 0)
+    struct.pack_into(">6H", data, 0xC0, 8, 16, 256, 1, 0x50, 0)
     struct.pack_into(">H", data, 0xCC, 0x60)
     struct.pack_into(">3i", data, 0xD0, 0, 0, 0)
     struct.pack_into(">8H", data, 0xE0, *range(8))
@@ -981,7 +981,7 @@ class Resistance3Tests(unittest.TestCase):
 
                 self.assertIsNone(shader.effect_family)
 
-    def test_accepts_shared_collision_quantization_marker(self):
+    def test_shares_rigid_collision_layout_with_resistance_2(self):
         parsed = _collision_mesh()
 
         for reader_type in (Resistance2Reader, Resistance3Reader):

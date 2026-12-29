@@ -212,11 +212,11 @@ class RealResistance2DetailTests(unittest.TestCase):
         self.assertEqual((detail.info.width, detail.info.height), (256, 256))
         self.assertEqual(
             tuple(int(value) for value in detail.rgba.min(axis=(0, 1))),
-            (126, 107, 0, 136),
+            (0, 107, 126, 136),
         )
         self.assertEqual(
             tuple(int(value) for value in detail.rgba.max(axis=(0, 1))),
-            (128, 149, 248, 136),
+            (248, 149, 128, 136),
         )
 
 

@@ -198,11 +198,11 @@ class RealResistance3DetailTests(unittest.TestCase):
         self.assertEqual((detail.info.width, detail.info.height), (256, 256))
         self.assertEqual(
             tuple(int(value) for value in detail.rgba.min(axis=(0, 1))),
-            (77, 0, 0, 14),
+            (0, 0, 77, 14),
         )
         self.assertEqual(
             tuple(int(value) for value in detail.rgba.max(axis=(0, 1))),
-            (136, 255, 255, 255),
+            (255, 255, 136, 255),
         )
 
 
@@ -502,7 +502,7 @@ class RealResistance3EffectTests(unittest.TestCase):
             self.assertEqual(texture.rgba.shape, (256, 256, 4))
             self.assertEqual(
                 texture.rgba.min(axis=(0, 1)).tolist(),
-                [36, 0, 3, 0],
+                [3, 0, 36, 0],
             )
             self.assertEqual(
                 texture.rgba.max(axis=(0, 1)).tolist(),

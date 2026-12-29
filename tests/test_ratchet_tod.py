@@ -385,6 +385,11 @@ class RatchetTodReaderTests(unittest.TestCase):
                 tie = reader.read_tie(tie_id)
                 self.assertEqual(len(tie.meshes), 1)
                 self.assertEqual(tie.shader_tuids, (0,))
+                np.testing.assert_allclose(
+                    tie.meshes[0].positions,
+                    256
+                    * np.asarray(((0, 0, 0), (0.9144, 0, 0), (0, 0.9144, 0))),
+                )
 
                 shrub_id = reader.asset_pointers(AssetKind.SHRUB)[0].tuid
                 shrub = reader.read_shrub(shrub_id)
