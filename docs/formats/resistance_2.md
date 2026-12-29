@@ -432,10 +432,35 @@ Important sections:
 | `0x5600` | shader TUIDs |
 
 Tie vertices use stride `0x14`; positions are `i16[3]` multiplied by the
-header's per-axis scale. Ties have no skeleton. Section `0x3410` contains the
-Tie's source path, for example
+header's per-axis scale. The `i16` at `+0x06` packs light and coverage, as
+described under [Vertex coverage](#vertex-coverage). Ties have no skeleton.
+Section `0x3410` contains the Tie's source path, for example
 `entities/object/architecture/nb_lobby_skyline_1/nb_lobby_skyline_1.entity.irb`.
 This is distinct from the per-instance names in zone section `0x72C0`.
+
+### Vertex coverage
+
+Tie and UFrag vertices store light and coverage in the `i16` at `+0x06`, with the
+same encoding as [Resistance 3](resistance_3.md#ufrag-vertex-and-baked-light-data):
+
+```text
+value = abs(purpose)
+light = min(value / 0x4000, 1)
+coverage = fract(value / 0x80)
+```
+
+`127/128` is full coverage. At least 99.4% of the opaque and masked Tie vertices
+in the seven cached levels have it. Overlays use the coverage to fade into the
+surface below: it is `0` on 47% of the mode 1 terrain vertices of `iceland` and on
+43% of those of `axbridge_coop`. The edge of the `iceland` snow drift
+`nb_snow_1_base` (mode 5) fades only through coverage, because its texture is
+opaque. The importer multiplies the material alpha by the coverage. A mesh that is
+covered everywhere gets no color attribute.
+
+The light is not imported. Some opaque Ties store it as if baked from one side:
+one side of `cc_air_raid_siren` and all of `loadingdock_02` would be black. Light
+below `1` occurs on 3% to 42% of the opaque Tie vertices, depending on the level.
+UFrags also store lightmap indices, which are not imported.
 
 ## Shaders and textures
 
@@ -554,23 +579,41 @@ Blend modes in the corpus are:
 |---:|---:|---|
 | `0` | 2,711 | opaque; albedo alpha is ignored |
 | `4` | 190 | alpha mask at threshold `0.5` |
-| `1` | 254 | blended alpha |
+| `1` | 254 | blended alpha, drawn as an overlay |
 | `2` | 44 | additive (`SRC_ALPHA, ONE`) |
-| `3` | 2 | blended alpha |
+| `3` | 2 | blended alpha, drawn as an overlay |
 | `5` | 25 | blended alpha |
 | `6` | 129 | blended alpha |
 
 Mode 2 is additive, as in TOD. The 39 mode 2 shaders of the seven cached
 levels are lenses, sights, energy shields, beams, console glows, light glows,
 and clear shells over eyes. Many are fully opaque in albedo alpha, so blending
-draws them as solid shapes: a white plate for the attack drone's shield and
-gray caps over the swarmer's eyes. Beam textures keep a solid color outside the
-glow and its shape in alpha, so alpha scales the added color.
+draws them as solid shapes, such as a white plate for the attack drone's shield.
+Beam textures keep a solid color outside the glow and its shape in alpha, so
+alpha scales the added color.
 
 The importer passes the background through unchanged and adds the lit surface
 scaled by its alpha. Glass follows the scene and baked light, and glows get
 their light from the packed-blue emission mask. The result has not been
 compared with the running game.
+
+Mode 5 is TOD's soft-edged cutout, which that importer clips at `0.5`. R2 and R3
+keep it blended, as RFoM does. Of the 19 R2 and 10 R3 mode 5 shaders in the cached
+levels, most are labels, papers, and wires with nearly binary alpha, which look the
+same either way. Others need the gradient: `vestibule_glass_transparent_c` and
+`zombie_pod_slime` never exceed an alpha of 93 out of 255, so clipping would remove
+them.
+
+Modes 1 and 3 are overlays: dirt, moss, decals, and roads on an opaque surface.
+Many share their triangles with that surface. For mode 1 that is up to 86% of the
+terrain triangles of an R2 level, 98% on R3, 78% on TOD, and 21% on RFoM. Modes 2,
+5, and 6 almost never do (3% at most). A later version of the engine draws modes 1
+and 3 as an unsorted alpha blend ([rendering modes](../extension.md#4-rendering-modes)).
+The importer uses Blended rendering for them in all four games, which draws them
+after the opaque surfaces. With Dithered rendering, clear parts of an overlay
+turned black or hid the surface. In Cycles, rays that passed an overlay could miss
+the surface. A 1 mm displacement in the material separates the two there and leaves
+the mesh unchanged.
 
 The other modes follow the public tool's rule that mode 0 is opaque, mode 4 is
 masked, and every other nonzero value is blended, with one verified R2 exception:

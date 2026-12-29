@@ -390,6 +390,129 @@ class BlenderMaterialTests(unittest.TestCase):
                     nodes,
                 )
 
+    def test_overlay_is_blended_and_lifted_off_its_surface(self) -> None:
+        for game_id in ("RATCHET_TOD", "RESISTANCE_2", "RESISTANCE_3"):
+            for mode, overlay in ((1, True), (3, True), (5, False), (6, False)):
+                with self.subTest(game=game_id, mode=mode):
+                    for material in tuple(bpy.data.materials):
+                        bpy.data.materials.remove(material)
+                    shader, textures = self._additive_shader(
+                        0x780,
+                        material_word=mode << 16,
+                    )
+                    material = _MaterialFactory(
+                        _MaterialReader(game_id, shader, textures),
+                        True,
+                        [],
+                    ).material(shader.tuid)
+                    output = material.node_tree.nodes["Material Output"]
+
+                    self.assertEqual(material["insomniac_alpha_mode"], "BLEND")
+                    self.assertEqual(
+                        (
+                            material.surface_render_method,
+                            material.displacement_method,
+                            output.inputs["Displacement"].is_linked,
+                        ),
+                        ("BLENDED", "DISPLACEMENT", True)
+                        if overlay
+                        else ("DITHERED", "BUMP", False),
+                    )
+                    self.assertTrue(
+                        material.node_tree.nodes[
+                            "Principled BSDF"
+                        ].inputs["Alpha"].is_linked
+                    )
+
+    def test_rebuilt_overlay_loses_its_lift(self) -> None:
+        overlay, textures = self._additive_shader(
+            0x790,
+            material_word=0x0001_0000,
+        )
+        opaque = replace(overlay, material_word=0)
+        for shader, expected in (
+            (overlay, ("BLENDED", "DISPLACEMENT")),
+            (opaque, ("DITHERED", "BUMP")),
+        ):
+            material = _MaterialFactory(
+                _MaterialReader("RESISTANCE_2", shader, textures),
+                True,
+                [],
+            ).material(shader.tuid)
+            self.assertEqual(
+                (material.surface_render_method, material.displacement_method),
+                expected,
+            )
+        self.assertEqual(len(bpy.data.materials), 1)
+
+    def test_clear_overlay_shows_the_surface_on_the_same_triangles(
+        self,
+    ) -> None:
+        shader, textures = self._additive_shader(
+            0x7A0,
+            material_word=0x0001_0000,
+        )
+        textures[0x7A0].rgba[..., 3] = 0
+        overlay = _MaterialFactory(
+            _MaterialReader("RESISTANCE_2", shader, textures),
+            True,
+            [],
+        ).material(shader.tuid)
+        surface = bpy.data.materials.new("Glowing_Surface")
+        surface.use_nodes = True
+        nodes = surface.node_tree.nodes
+        emission = nodes.new("ShaderNodeEmission")
+        surface.node_tree.links.new(
+            emission.outputs["Emission"],
+            nodes["Material Output"].inputs["Surface"],
+        )
+        steps = range(-4, 4)
+        corners = [
+            (x + dx, y + dy, 0.0)
+            for x in steps
+            for y in steps
+            for dx, dy in ((0, 0), (1, 0), (1, 1), (0, 1))
+        ]
+        count = len(corners)
+        quads = [tuple(range(at, at + 4)) for at in range(0, count, 4)]
+        mesh = bpy.data.meshes.new("Coincident_Layers")
+        mesh.from_pydata(
+            corners * 2,
+            [],
+            quads + [tuple(at + count for at in quad) for quad in quads],
+        )
+        mesh.materials.append(surface)
+        mesh.materials.append(overlay)
+        for polygon in mesh.polygons[len(quads):]:
+            polygon.material_index = 1
+
+        scene = bpy.data.scenes.new("Coincident_Layers")
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "layers.png"
+            scene.collection.objects.link(bpy.data.objects.new("Layers", mesh))
+            data = bpy.data.cameras.new("Camera")
+            data.type = "ORTHO"
+            data.ortho_scale = 7.5
+            camera = bpy.data.objects.new("Camera", data)
+            camera.location = (0.0, 0.0, 10.0)
+            scene.collection.objects.link(camera)
+            scene.camera = camera
+            scene.render.engine = "CYCLES"
+            scene.cycles.device = "CPU"
+            scene.cycles.samples = 1
+            scene.cycles.use_denoising = False
+            scene.render.resolution_x = scene.render.resolution_y = 32
+            scene.view_settings.view_transform = "Standard"
+            scene.render.filepath = str(path)
+            scene.render.image_settings.file_format = "PNG"
+            bpy.ops.render.render(write_still=True, scene=scene.name)
+            image = bpy.data.images.load(str(path))
+            pixels = np.array(image.pixels[:]).reshape(-1, 4)
+            bpy.data.images.remove(image)
+        bpy.data.scenes.remove(scene)
+
+        self.assertGreater(pixels[:, :3].min(), 0.9)
+
     def test_additive_color_factor_applies_in_the_standard_mode(self) -> None:
         # A white shield texture gets its color from the factor alone.
         for game_id, target in (

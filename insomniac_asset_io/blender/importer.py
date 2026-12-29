@@ -65,6 +65,8 @@ LOGGER = logging.getLogger(__name__)
 
 _MATERIAL_BUILD_KEY = "insomniac_material_build"
 _ADDITIVE_SCALE_PREFIX = "Additive_Scale_"
+# In mesh units (meters). Too small to see, large enough for Cycles.
+_OVERLAY_LIFT = 0.001
 _IMAGE_HAS_ALPHA_KEY = "insomniac_has_alpha"
 _LINEAR_INTERPOLATION = (
     bpy.types.Keyframe.bl_rna.properties["interpolation"]
@@ -201,6 +203,7 @@ def _reset_material(material: bpy.types.Material) -> None:
         if key.startswith("insomniac_"):
             del material[key]
     material.surface_render_method = "DITHERED"
+    material.displacement_method = "BUMP"
     material.alpha_threshold = 0.5
     material.use_nodes = True
     tree = material.node_tree
@@ -815,6 +818,8 @@ class _MaterialFactory:
                         principled,
                         shader,
                     )
+                elif shader.is_overlay:
+                    self._apply_overlay_output(material, shader)
         material["insomniac_cycles_material"] = self.cycles_materials
         material["insomniac_surface_material_channels"] = (
             self.surface_material_channels
@@ -891,7 +896,7 @@ class _MaterialFactory:
                     principled,
                     color_output,
                     prefix="R3_Terrain",
-                    node_label="R3",
+                    node_label=_reader_game_label(self.reader),
                 )
             lightmap_uv: bpy.types.NodeSocket | None = None
             if (
@@ -1020,7 +1025,10 @@ class _MaterialFactory:
                     principled,
                     color_output,
                     prefix=f"R3_{variant_kind}",
-                    node_label=f"R3 {variant_kind.lower()}",
+                    node_label=(
+                        f"{_reader_game_label(self.reader)} "
+                        f"{variant_kind.lower()}"
+                    ),
                 )
             if (
                 variant_kind == "TIE"
@@ -1046,7 +1054,7 @@ class _MaterialFactory:
     ) -> bpy.types.NodeSocket:
         vertex_color = material.node_tree.nodes.new("ShaderNodeVertexColor")
         vertex_color.name = f"{prefix}_Vertex_Color"
-        vertex_color.label = f"{node_label} per-vertex light"
+        vertex_color.label = f"{node_label} per-vertex light and coverage"
         vertex_color.layer_name = "InsomniacVertexColor"
         vertex_color.location = (-350.0, 250.0)
         multiply = material.node_tree.nodes.new("ShaderNodeMixRGB")
@@ -1699,6 +1707,45 @@ class _MaterialFactory:
             texture_node.outputs["Alpha"],
             principled.inputs["Alpha"],
         )
+
+    def _apply_overlay_output(
+        self,
+        material: bpy.types.Material,
+        shader: ShaderInfo,
+    ) -> None:
+        """Draw an overlay reliably on the opaque surface it lies on.
+
+        Many overlays share their triangles with that surface. Dithered
+        rendering then shows black where the overlay is clear, and Cycles
+        rays that pass the overlay miss the surface. The games draw overlays
+        after the opaque surfaces, which is what blended rendering does. The
+        lift, which leaves the mesh as it is, separates the two for Cycles.
+        """
+
+        tree = material.node_tree
+        output = next(
+            (
+                node
+                for node in tree.nodes
+                if node.type == "OUTPUT_MATERIAL"
+            ),
+            None,
+        )
+        if output is None:
+            return
+        lift = tree.nodes.new("ShaderNodeDisplacement")
+        lift.name = f"Overlay_Lift_{shader.tuid:016X}"
+        lift.label = f"{_reader_game_label(self.reader)} overlay lift"
+        lift.inputs["Height"].default_value = _OVERLAY_LIFT
+        lift.inputs["Midlevel"].default_value = 0.0
+        lift.inputs["Scale"].default_value = 1.0
+        lift.location = (-50.0, -400.0)
+        tree.links.new(
+            lift.outputs["Displacement"],
+            output.inputs["Displacement"],
+        )
+        material.displacement_method = "DISPLACEMENT"
+        material.surface_render_method = "BLENDED"
 
     def _apply_additive_output(
         self,
@@ -3934,7 +3981,7 @@ def _static_asset_geometry_and_materials(
         )
 
     blender_materials: list[bpy.types.Material] = []
-    material_slots: dict[tuple[int, bool], int] = {}
+    material_slots: dict[tuple[int, bool, bool], int] = {}
     geometries: list[MeshGeometry] = []
     for mesh in asset.meshes:
         shader_index = (
@@ -3947,7 +3994,8 @@ def _static_asset_geometry_and_materials(
             and materials.tie_lightmap_atlas is not None
             and mesh.secondary_uvs is not None
         )
-        key = (shader_index, lightmapped)
+        vertex_colors = mesh.colors is not None
+        key = (shader_index, lightmapped, vertex_colors)
         material_slot = material_slots.get(key)
         if material_slot is None:
             material_slot = len(blender_materials)
@@ -3957,7 +4005,7 @@ def _static_asset_geometry_and_materials(
                     asset.shader_tuids[shader_index],
                     variant_kind=variant_kind,
                     lightmapped=lightmapped,
-                    vertex_colors=vertex_lit,
+                    vertex_colors=vertex_colors,
                 )
             )
         geometries.append(replace(mesh, shader_index=material_slot))
@@ -4350,6 +4398,7 @@ def import_level(
         materials.prepare_tie_lightmap_atlas(zones)
     if options.terrain:
         terrain_collection = _child_collection(collection, "Terrain")
+        imports_lightmaps = bool(getattr(reader, "terrain_lightmaps", False))
         for zone in zones:
             if not zone.terrain_meshes:
                 continue
@@ -4369,20 +4418,24 @@ def import_level(
                 if not 0 <= shader_index < len(zone.shader_tuids):
                     shader_index = 0
                 has_vertex_colors = terrain.colors is not None
+                # Without lightmaps, the index must not split the materials.
+                lightmap_index = (
+                    terrain.lightmap_index if imports_lightmaps else None
+                )
                 lightmap = (
-                    zone.lightmaps.get(terrain.lightmap_index)
-                    if terrain.lightmap_index is not None
+                    zone.lightmaps.get(lightmap_index)
+                    if lightmap_index is not None
                     else None
                 )
                 directional_lightmap = (
-                    zone.directional_lightmaps.get(terrain.lightmap_index)
-                    if terrain.lightmap_index is not None
+                    zone.directional_lightmaps.get(lightmap_index)
+                    if lightmap_index is not None
                     else None
                 )
                 if use_material_variants:
                     variant_key = (
                         shader_index,
-                        terrain.lightmap_index,
+                        lightmap_index,
                         has_vertex_colors,
                     )
                     material_index = material_variants.get(variant_key)
@@ -4393,7 +4446,7 @@ def import_level(
                             materials.terrain_material(
                                 zone.shader_tuids[shader_index],
                                 zone.tuid,
-                                terrain.lightmap_index,
+                                lightmap_index,
                                 lightmap,
                                 directional_lightmap,
                                 vertex_colors=has_vertex_colors,

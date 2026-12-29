@@ -608,7 +608,9 @@ Standard R3 Blender materials therefore:
 - draw blend mode 2 as additive, with the first-vector tint, as described in the
   [Resistance 2 format notes](resistance_2.md). The 25 mode 2 shaders of the
   eight cached levels are glass, shields, glows, waterfall and fire layers, and
-  weapon sights.
+  weapon sights;
+- keep blend mode 5 blended, and draw modes 1 and 3 as overlays on the opaque
+  surface, as described in the same notes.
 
 The only normal-slot format outlier is `dark_cable/dark_cable`, which binds a
 BC1 diffuse `*_c` texture. It is reported and left disconnected. Packed green,

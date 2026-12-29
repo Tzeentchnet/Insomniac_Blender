@@ -9,6 +9,9 @@ from numpy.typing import NDArray
 # Shared by TOD, RFoM, R2, and R3: glows, beams, energy shields, lenses, and
 # the clear shells over character eyes.
 BLEND_MODE_ADDITIVE = 2
+# Overlay and Scunge: dirt, moss, decals, and roads that lie on an opaque
+# surface, often on exactly the same triangles.
+BLEND_MODES_OVERLAY = frozenset((1, 3))
 
 FloatArray = NDArray[np.float32]
 IntArray = NDArray[np.int32]
@@ -309,6 +312,13 @@ class ShaderInfo:
         if blend_mode or self.uses_implicit_albedo_alpha:
             return "BLEND"
         return "OPAQUE"
+
+    @property
+    def is_overlay(self) -> bool:
+        return (
+            self.alpha_mode == "BLEND"
+            and self.blend_mode in BLEND_MODES_OVERLAY
+        )
 
     @property
     def source_placeholder_kind(self) -> str | None:

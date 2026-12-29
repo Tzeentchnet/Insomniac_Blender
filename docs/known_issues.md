@@ -110,6 +110,8 @@ clouds, spin, and dome gradient are not reproduced.
 Animated UVs (`0x5C00`) scroll and rotate through driven Mapping nodes on
 material variants. Their 60 Hz rotation rate and rotation sign have not been
 compared with gameplay footage.
+Tie vertices store the same coverage as on R2, R3, and RFoM. It is not imported,
+so some overlays and soft-edged parts have hard edges.
 Baked light-colour lightmaps are applied to lit Tie placements and UFrags
 (albedo × lightmap). The per-placement light scales, the light-direction
 pool, and the 11 Metropolis Tie meshes whose lightmap UVs are out of range
@@ -397,13 +399,19 @@ additionally applies safe source color factors. Additive materials (blend mode
 2), such as shields, lenses, and glows, always apply theirs. An additive glow
 without a packed map is lit by the scene, so it is dark in an unlit scene. Cycles
 draws black patches where a view ray crosses more transparent layers than the
-scene's transparent bounce limit. Source alpha modes are handled
-in both paths. The preference affects future imports only and does not change
-the scene render engine.
+scene's transparent bounce limit. Where two overlays (blend modes 1 and 3) share
+their triangles, Cycles draws only one of them; EEVEE draws both. This is most
+common on R3 terrain. Clear additive shells can show glossy rims. Source alpha
+modes are handled in both paths. The preference affects future imports only and
+does not change the scene render engine.
 
 BC3 albedo alpha is sampled as an independent packed channel. This preserves
 RGB under zero-alpha texels for opaque materials while still exposing the
 same alpha channel to authored mask and blend modes.
+
+Tie and terrain vertices store light and coverage together. The coverage fades
+overlays into the surface below. The light is left out because it turns some props
+black on one side, and R2 lightmaps are not imported.
 
 Packed green remains disconnected because the public `useSpecular` bit is
 absent from every shader in the whole-disc corpus. Standard R2 detail maps

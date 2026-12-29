@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,7 @@ if bpy is not None:
         import_level,
         import_moby,
         import_static_asset,
+        import_tie,
     )
     from insomniac_asset_io.blender.preferences import (
         InsomniacAddonPreferences,
@@ -66,6 +68,8 @@ if bpy is not None:
         MeshGeometry,
         MobyAsset,
         PlacedInstance,
+        ShaderInfo,
+        TerrainMesh,
         TieAsset,
         UvAnimation,
         Zone,
@@ -604,6 +608,105 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
         tie = tuple(level_collection.children["Static Props"].objects)[0]
 
         self.assertEqual(tie["insomniac_lightmap_index"], 17)
+
+    def test_faded_terrain_does_not_split_on_unused_lightmaps(self) -> None:
+        def terrain(lightmap_index: int, coverage: float | None):
+            colors = None
+            if coverage is not None:
+                colors = np.ones((3, 4), dtype=np.float32)
+                colors[:, 3] = coverage
+            return TerrainMesh(
+                tuid=lightmap_index,
+                shader_index=0,
+                positions=np.eye(3, dtype=np.float32),
+                uvs=np.zeros((3, 2), dtype=np.float32),
+                indices=np.asarray((0, 1, 2), dtype=np.int32),
+                colors=colors,
+                lightmap_index=lightmap_index,
+            )
+
+        for imports_lightmaps, count in ((False, 2), (True, 4)):
+            with self.subTest(terrain_lightmaps=imports_lightmaps):
+                self.tearDown()
+                reader = _LevelReader()
+                reader.terrain_lightmaps = imports_lightmaps
+                reader.read_shader = lambda tuid: ShaderInfo(
+                    tuid, None, None, None, None, material_word=0x0001_0000
+                )
+                reader.zones[0].shader_tuids = (0x51,)
+                reader.zones[0].terrain_meshes = [
+                    terrain(0, None),
+                    terrain(1, 0.5),
+                    terrain(2, 0.25),
+                    terrain(3, 0.0),
+                ]
+                result = import_level(
+                    bpy.context,
+                    reader,
+                    LevelImportOptions(
+                        ties=False,
+                        vegetation=False,
+                        gameplay=False,
+                    ),
+                    source_path="fixture",
+                )
+                mesh = result.root.users_collection[0].children[
+                    "Terrain"
+                ].objects[0].data
+
+                self.assertEqual(len(mesh.materials), count)
+                self.assertEqual(
+                    [
+                        bool(
+                            mesh.materials[polygon.material_index].get(
+                                "insomniac_vertex_lighting"
+                            )
+                        )
+                        for polygon in mesh.polygons
+                    ],
+                    [False, True, True, True],
+                )
+
+    def test_tie_material_variant_is_chosen_per_mesh(self) -> None:
+        asset = _LevelReader._asset(1)
+        solid = asset.meshes[0]
+        colors = np.ones((3, 4), dtype=np.float32)
+        colors[:, 3] = (0.0, 0.5, 1.0)
+        reader = _LevelReader()
+        reader.read_shader = lambda tuid: ShaderInfo(
+            tuid, None, None, None, None, material_word=0x0001_0000
+        )
+        reader.read_tie = lambda tuid: TieAsset(
+            tuid=tuid,
+            meshes=[solid, replace(solid, colors=colors), solid],
+            shader_tuids=(0x61,),
+        )
+
+        result = import_tie(
+            bpy.context,
+            reader,
+            1,
+            AssetImportOptions(),
+            source_path="fixture",
+        )
+        mesh = next(
+            obj.data
+            for obj in result.root.users_collection[0].objects
+            if obj.type == "MESH"
+        )
+
+        self.assertEqual(len(mesh.materials), 2)
+        self.assertEqual(
+            [
+                bool(
+                    mesh.materials[polygon.material_index].get(
+                        "insomniac_vertex_lit_material"
+                    )
+                )
+                for polygon in mesh.polygons
+            ],
+            [False, True, False],
+        )
 
     def test_placements_keep_shear(self) -> None:
         plain = np.eye(4, dtype=np.float32)

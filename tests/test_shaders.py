@@ -128,6 +128,30 @@ class ShaderTests(unittest.TestCase):
         self.assertTrue(glowy_glass.uses_implicit_albedo_alpha)
         self.assertFalse(opaque.uses_implicit_albedo_alpha)
 
+    def test_overlays_are_blended_modes_one_and_three(self):
+        def shader(mode, **options):
+            return ShaderInfo(
+                1,
+                None,
+                None,
+                None,
+                None,
+                material_word=mode << 16,
+                **options,
+            )
+
+        self.assertEqual(
+            [mode for mode in range(9) if shader(mode).is_overlay],
+            [1, 3],
+        )
+        self.assertEqual(shader(5).alpha_mode, "BLEND")
+        for alpha_mode, overlay in (("BLEND", True), ("OPAQUE", False)):
+            with self.subTest(override=alpha_mode):
+                self.assertIs(
+                    shader(1, alpha_mode_override=alpha_mode).is_overlay,
+                    overlay,
+                )
+
     def test_additive_lighting_follows_the_emission_mask(self):
         # Only R2 and R3 color the emission mask with the albedo, so only
         # they can light an additive surface without losing its glow.

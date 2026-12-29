@@ -112,6 +112,7 @@ FOLIAGE_SHADER_TUID_BASE = 1 << 64
 SHRUB_VERTEX_STRIDE = 0x10
 SHRUB_INSTANCE_STRIDE = 0x40
 SHRUB_POSITION_SCALE = np.float32(1.0 / 1024.0)
+FULL_VERTEX_COVERAGE = np.float32(0x7F / 0x80)
 
 
 def _decode_vertex_colors(purposes: np.ndarray) -> np.ndarray:
@@ -125,6 +126,19 @@ def _decode_vertex_colors(purposes: np.ndarray) -> np.ndarray:
         np.float32(1.0),
     )
     return np.column_stack((rgb, rgb, rgb, alpha))
+
+
+def _decode_vertex_coverage(purposes: np.ndarray) -> np.ndarray | None:
+    """Return white vertex colors that hold only the coverage.
+
+    A mesh that is covered everywhere needs no colors and gives None.
+    """
+
+    colors = _decode_vertex_colors(purposes)
+    if np.all(colors[:, 3] == FULL_VERTEX_COVERAGE):
+        return None
+    colors[:, :3] = 1.0
+    return colors
 
 
 def _decode_r11g11b10_snorm(values: np.ndarray) -> np.ndarray:
@@ -186,6 +200,10 @@ class Resistance2Reader:
     terrain_lightmaps = False
     zone_directional_lightmaps = False
     tie_vertex_lighting = False
+    # Tie and terrain vertices pack light and coverage into one value. The
+    # coverage fades overlays and snow drifts into the surface below. The light
+    # is left out: some Ties store it as if baked from one side.
+    vertex_coverage = True
     tie_secondary_uvs = False
     tie_instance_lightmaps = False
 
@@ -1035,6 +1053,7 @@ class Resistance2Reader:
                         and bool(ighw.u8(mesh + 0x0E))
                     ),
                     decode_vertex_lighting=self.tie_vertex_lighting,
+                    decode_vertex_coverage=self.vertex_coverage,
                 )
             )
         return TieAsset(
@@ -1418,6 +1437,7 @@ class Resistance2Reader:
         secondary_vertex_index: int = 0,
         use_secondary_uvs: bool = False,
         decode_vertex_lighting: bool = False,
+        decode_vertex_coverage: bool = False,
     ) -> MeshGeometry:
         stride = 0x14
         vertex_offset = vertex_index * stride
@@ -1461,7 +1481,7 @@ class Resistance2Reader:
                 strides=(secondary_stride, 2),
             ).astype(np.float32)
         colors = None
-        if decode_vertex_lighting:
+        if decode_vertex_lighting or decode_vertex_coverage:
             purposes = np.ndarray(
                 shape=(vertex_count,),
                 dtype=endian + "i2",
@@ -1469,7 +1489,11 @@ class Resistance2Reader:
                 offset=vertex_offset + 6,
                 strides=(stride,),
             )
-            colors = _decode_vertex_colors(purposes)
+            colors = (
+                _decode_vertex_colors(purposes)
+                if decode_vertex_lighting
+                else _decode_vertex_coverage(purposes)
+            )
         indices = np.frombuffer(
             index_buffer,
             dtype=endian + "u2",
@@ -2896,6 +2920,7 @@ class Resistance2Reader:
                     offset=vertex_offset + 0x0C,
                     strides=(stride, 2),
                 ).astype(np.float32)
+            if self.terrain_vertex_lighting or self.vertex_coverage:
                 purposes = np.ndarray(
                     shape=(vertex_count,),
                     dtype=ighw.endian + "i2",
@@ -2903,7 +2928,11 @@ class Resistance2Reader:
                     offset=vertex_offset + 6,
                     strides=(stride,),
                 ).astype(np.int32)
-                colors = _decode_vertex_colors(purposes)
+                colors = (
+                    _decode_vertex_colors(purposes)
+                    if self.terrain_vertex_lighting
+                    else _decode_vertex_coverage(purposes)
+                )
             mesh_indices = np.frombuffer(
                 indices,
                 dtype=ighw.endian + "u2",

@@ -210,9 +210,14 @@ the single-group rule. `test_blender_materials.py` builds a TOD additive
 material, verifies its Transparent plus Emission output and Blended render
 method, then saves and reopens it. It also checks that R2 and R3 additive
 materials add the lit surface scaled by its alpha, that the color factor applies
-to additive materials only, and that Tie variants keep vertex light and alpha. `test_blender_optional_geometry.py`
-verifies that instance GUIDs and mesh source names persist after save and
-reopen.
+to additive materials only, and that Tie variants keep vertex light and alpha.
+For overlays (modes 1 and 3) it checks the Blended render method and the material
+displacement, and renders a small Cycles image in which a clear overlay shares its
+triangles with a bright surface. `test_resistance_3.py` checks which games import
+vertex light and coverage, and that R2 keeps the coverage only.
+`test_blender_optional_geometry.py` verifies that instance GUIDs and mesh source
+names persist after save and reopen, that R2's unused lightmap indices do not split
+terrain materials, and that Tie material variants are chosen per mesh.
 
 The ISO-gated regressions sweep every level:
 

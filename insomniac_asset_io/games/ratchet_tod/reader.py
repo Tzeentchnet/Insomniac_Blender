@@ -150,6 +150,9 @@ class RatchetTodReader(Resistance2Reader):
     # Many additive glows have no packed map, so nothing marks them as
     # emissive. They are drawn at full brightness.
     material_additive_uses_lighting = False
+    # TOD Ties store coverage too, but its use with TOD's clipped soft-edged
+    # materials has not been verified.
+    vertex_coverage = False
     provides_source_names = True
     # Baked lighting from main.dat 0x5400: one texture per lit Tie
     # placement (sampled through the Tie's Half2 lightmap-UV stream) and

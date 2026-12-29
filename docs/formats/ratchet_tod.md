@@ -195,12 +195,17 @@ the 10,521 shaders of all 20 levels:
 | Byte | Name | Import | Shaders |
 |---:|---|---|---:|
 | `0` | Opaque | opaque | 7,544 |
-| `1` | Overlay | alpha blend | 239 |
+| `1` | Overlay | alpha blend, drawn as an overlay | 239 |
 | `2` | Additive | additive (`SRC_ALPHA, ONE`) | 601 |
-| `3` | Scunge | alpha blend | 3 |
+| `3` | Scunge | alpha blend, drawn as an overlay | 3 |
 | `4` | Cutout | alpha clip | 285 |
 | `5` | SoftEdge | alpha clip (drawn in the opaque pass) | 915 |
 | `6` | Blended | alpha blend | 934 |
+
+Overlays are drawn after the opaque surface they lie on, as described in the
+[Resistance 2 format notes](resistance_2.md). Tie vertices store coverage at
+`+0x06`, as in R2, but it is not imported. On the mode `5` Ties of
+`apogee_space_station`, 39% of the vertices have a coverage of `0`.
 
 The `0x10` byte is the key with which the Tie renderer picks a fragment
 shader. On all 10,521 shaders bit `0x08` is set exactly when a normal

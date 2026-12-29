@@ -10,6 +10,7 @@ import numpy as np
 from insomniac_asset_io.core.binary import IghwFile
 from insomniac_asset_io.core.errors import FormatError
 from insomniac_asset_io.core.source import GameSource
+from insomniac_asset_io.games.ratchet_tod.reader import RatchetTodReader
 from insomniac_asset_io.games.resistance_2.formats import AssetKind
 from insomniac_asset_io.games.resistance_2.reader import Resistance2Reader
 from insomniac_asset_io.games.resistance_3.reader import (
@@ -32,6 +33,7 @@ from insomniac_asset_io.games.resistance_3.reader import (
     WEAPON_UPGRADE_EFFECT_TEXTURE_PATH,
     Resistance3Reader,
 )
+from insomniac_asset_io.games.resistance_fom.reader import ResistanceFomReader
 
 SHADER_TUID = 0x1234_5678_90AB_CDEF
 TEXTURE_IDS = (
@@ -1006,7 +1008,12 @@ class Resistance3Tests(unittest.TestCase):
             (11.0, 22.0, 33.0),
         )
         self.assertIsNone(r2_terrain[0].secondary_uvs)
-        self.assertIsNone(r2_terrain[0].colors)
+        # R2 imports the coverage of the same vertices, but not their light.
+        np.testing.assert_allclose(r2_terrain[0].colors[:, :3], 1.0)
+        np.testing.assert_allclose(
+            r2_terrain[0].colors[:, 3],
+            r3_terrain[0].colors[:, 3],
+        )
         self.assertEqual(r3_terrain[0].lightmap_index, 0)
         np.testing.assert_allclose(
             r3_terrain[0].secondary_uvs,
@@ -1125,6 +1132,46 @@ class Resistance3Tests(unittest.TestCase):
             mesh.colors[:, 3],
             (0.0, 1 / 0x80, 127 / 0x80),
         )
+
+    def test_r2_vertices_keep_only_their_coverage(self):
+        def decode(purposes, **options):
+            vertex_data = bytearray(3 * 0x14)
+            for index, purpose in enumerate(purposes):
+                struct.pack_into(">h", vertex_data, index * 0x14 + 6, purpose)
+            return Resistance2Reader._decode_tie_mesh(
+                memoryview(vertex_data),
+                memoryview(struct.pack(">3H", 0, 1, 2)),
+                0,
+                3,
+                0,
+                3,
+                np.ones(3, dtype=np.float32),
+                0,
+                ">",
+                "R2 Tie fixture",
+                **options,
+            ).colors
+
+        faded = decode((0x0000, 0x2040, -0x407F), decode_vertex_coverage=True)
+        np.testing.assert_allclose(faded[:, :3], 1.0)
+        np.testing.assert_allclose(faded[:, 3], (0.0, 0.5, 127 / 0x80))
+
+        # Full coverage needs no colors, whatever the light is.
+        self.assertIsNone(
+            decode((0x007F, 0x207F, -0x407F), decode_vertex_coverage=True)
+        )
+        self.assertIsNone(decode((0x0000, 0x2040, -0x407F)))
+
+    def test_vertex_coverage_is_enabled_per_game(self):
+        for reader, coverage, light in (
+            (RatchetTodReader, False, False),
+            (ResistanceFomReader, False, True),
+            (Resistance2Reader, True, False),
+            (Resistance3Reader, True, True),
+        ):
+            with self.subTest(reader=reader.game_id):
+                self.assertIs(reader.vertex_coverage, coverage)
+                self.assertIs(reader.tie_vertex_lighting, light)
 
     def test_reads_r3_tie_instance_lightmap_index(self):
         data = bytearray(0x80)

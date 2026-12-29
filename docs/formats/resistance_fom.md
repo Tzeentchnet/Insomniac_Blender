@@ -207,7 +207,9 @@ would draw them as solid shapes.
 
 Mode `5` corresponds to TOD's soft-edged cutout, which that importer clips. RFoM
 also uses it for motion-blur discs and glass whose alpha is a gradient, so it
-stays blended here. None of these modes has been compared with the running game.
+stays blended here. Modes `1` and `3` are drawn as overlays on the opaque surface,
+as described in the [Resistance 2 format notes](resistance_2.md). None of these
+modes has been compared with the running game.
 
 Section `0x5300` contains `0x20`-byte Texture V1 records. Pixel offset, mip
 count, full format byte, width, and height are at `0x00`, `0x04`, `0x06`,

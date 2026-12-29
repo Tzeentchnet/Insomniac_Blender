@@ -140,8 +140,8 @@ Corrections to the review below, from our `BCUS98127` and `BCUS98107` discs:
   now maps `2` to ADDITIVE after a review of the parts that use it, and keeps
   SoftEdge (`5`) blended because some of its materials need an alpha gradient.
   R2 and R3 now map `2` to ADDITIVE as well, after the same review. They map `4`
-  to MASK and every other non-zero byte to BLEND. Review a few SoftEdge
-  materials in each before sharing the table.
+  to MASK and every other non-zero byte to BLEND. Their SoftEdge materials were
+  reviewed too and stay blended, so the table cannot be shared with TOD.
 
 ## Licensing and attribution
 

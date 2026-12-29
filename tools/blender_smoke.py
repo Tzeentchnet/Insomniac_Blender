@@ -993,8 +993,9 @@ def _validate_cycles_materials(
             material.get("insomniac_blend_mode") == mode,
             f"{material_name} has the wrong source blend mode",
         )
-        # Mode 2 is additive, which Blender can only draw as Blended.
-        render_method = "BLENDED" if mode == 2 else "DITHERED"
+        # Blender can draw additive materials (2) only as Blended, and overlays
+        # (1 and 3) turn black in places when they are Dithered.
+        render_method = "BLENDED" if mode in (1, 2, 3) else "DITHERED"
         _require(
             material.surface_render_method == render_method,
             f"{material_name} does not use {render_method} alpha rendering",
