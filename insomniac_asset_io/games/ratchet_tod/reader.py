@@ -169,6 +169,10 @@ class RatchetTodReader(Resistance2Reader):
     tie_vertex_lighting = True
     terrain_vertex_lighting = True
     vertex_light_scales_emission = True
+    # Cutouts are left alone. Those of the Kerchu City tower have a coverage
+    # of zero throughout, as do the tower's opaque parts, and it would remove
+    # their railings.
+    vertex_coverage_alpha_modes = ("BLEND", "ADDITIVE")
     # main.dat 0x5C00 animated UVs (scroll and rotation).
     old_engine_uv_animations = True
 
@@ -619,18 +623,13 @@ class RatchetTodReader(Resistance2Reader):
         return len(self.asset_pointers(AssetKind.SHADER))
 
     def _uses_vertex_coverage(self, shader_index: int) -> bool:
-        """Return whether a mesh with this shader fades by its coverage.
-
-        Cutouts are left alone. Those of two Kerchu City platforms have a
-        coverage of zero throughout, as do the opaque parts of the same Ties,
-        so the value was probably never set. It would remove their railings.
-        """
+        """Return whether a mesh with this shader fades by its coverage."""
 
         return (
             self.vertex_coverage
             and shader_index < self._shader_count
             and self.read_shader(shader_index).alpha_mode
-            in ("BLEND", "ADDITIVE")
+            in self.vertex_coverage_alpha_modes
         )
 
     def _decode_vertex_colors(
@@ -652,9 +651,9 @@ class RatchetTodReader(Resistance2Reader):
             coverage = ((values & 0x7F) * (1.0 / 0x80)).astype(np.float32)
         if np.all(light == 1.0) and np.all(coverage >= FULL_VERTEX_COVERAGE):
             return None
-        # No TOD albedo or lightmap asks for gamma decoding, so the game
-        # multiplies them as stored. Blender decodes both to linear light,
-        # and the painted light needs the same curve to match.
+        # No TOD or RFoM albedo or lightmap asks for gamma decoding, so the
+        # game multiplies them as stored. Blender decodes them to linear
+        # light, and the painted light needs the same curve to match.
         linear = np.where(
             light <= 0.04045,
             light / 12.92,

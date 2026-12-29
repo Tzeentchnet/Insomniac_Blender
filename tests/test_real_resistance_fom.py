@@ -220,6 +220,23 @@ class RealResistanceFomTests(unittest.TestCase):
 
             zone = reader.read_zones()[0]
             self.assertEqual(len(zone.terrain_meshes), 1675)
+            painted = [
+                mesh.colors
+                for mesh in zone.terrain_meshes
+                if mesh.colors is not None
+            ]
+            self.assertEqual(len(painted), 716)
+            self.assertEqual(
+                sum(colors[:, 3].min() < 0.99 for colors in painted),
+                97,
+            )
+            # Soot overlay 0x16C over a wall: clear edges, half dark inside.
+            tie = reader.read_tie(0x014E5900)
+            soot = tie.meshes[tie.shader_tuids.index(0x16C)]
+            np.testing.assert_allclose(
+                np.unique(soot.colors, axis=0),
+                ((1.0, 1.0, 1.0, 0.0), (1.0, 1.0, 1.0, 61 / 0x80)),
+            )
             self.assertEqual(len(zone.tie_instances), 4247)
 
             gameplay = reader.read_gameplay_regions()[0]

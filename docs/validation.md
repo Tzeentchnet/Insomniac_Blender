@@ -215,12 +215,15 @@ to additive materials only, and that Tie variants keep vertex light and alpha.
 For overlays (modes 1 and 3) it checks the Blended render method and the material
 displacement, and renders small Cycles images in which a clear overlay shares its
 triangles with a bright surface. It does the same for TOD modes 2 and 5. It also
-checks that additive glows fade by the vertex coverage, that TOD's vertex light scales
-emitted light, and that lightmapped terrain keeps faded and solid materials apart.
+checks that additive glows fade by the vertex coverage, that the vertex light of TOD and
+RFoM scales emitted light, and that lightmapped terrain keeps faded and solid materials apart.
 `test_resistance_3.py` checks which games import vertex light and coverage, and that R2
 keeps the coverage only. `test_ratchet_tod.py` checks that TOD Ties and UFrags import
-the vertex light for every material, and the coverage for blended ones only. The
-Metropolis test in `test_real_tod.py` checks the black meshes of the `fade_b` Tie.
+the vertex light for every material, and the coverage for blended ones only.
+`test_resistance_fom.py` checks the same for RFoM Ties and terrain regions, where cutouts
+use the coverage too. The Metropolis test in `test_real_tod.py` checks the black meshes
+of the `fade_b` Tie. The level20 test in `test_real_resistance_fom.py` counts the painted
+and faded terrain regions and checks a soot overlay.
 `test_blender_optional_geometry.py` verifies that instance GUIDs and mesh source
 names persist after save and reopen, that R2's unused lightmap indices do not split
 terrain materials, and that Tie material variants are chosen per mesh.

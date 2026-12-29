@@ -35,17 +35,13 @@ a World, and environment cubemaps as World images. Directional lightmaps,
 light volumes, VFX, audio payloads, and renderable effect payloads are not
 decoded.
 
-Tie vertices carry a packed per-vertex light and coverage value. Blender
-multiplies albedo by the light and material alpha by the coverage, so
-coplanar blended soot and grime overlays (for example level20 material
-`0x16C`) fade into the wall instead of drawing as hard black bands. Opaque
-materials ignore the coverage. On one alpha-masked level20 primitive
-(material `0x1B3`) the coverage also scales the clipped alpha, giving
-partial transparency rather than a hard cut. Its in-game appearance has not
-been verified. The vertex light has not been compared with the game, because
-RFoM lightmaps are not decoded yet. It is probably too bright between black and
-full: like TOD's, RFoM's textures have no gamma bit set, but the light is still
-imported as a linear value. It also stops at 1, where TOD's goes up to 2.
+Tie and terrain vertices carry a painted light and a coverage. The importer
+multiplies the base color and emission by the light, and the material alpha by the
+coverage. Soot, grime, and terrain overlays (for example level20 material `0x16C`)
+then fade into the surface beneath them instead of ending in hard edges. Opaque
+materials ignore the coverage. The result has not been compared with the running
+game. Reflections are not darkened by the light. Since RFoM lightmaps are not decoded
+yet, the painted light is the only baked light on RFoM levels.
 
 Additive materials (blend mode 2), such as lenses and the clear shells over
 character eyes, add their albedo to the image and fade by the vertex coverage.

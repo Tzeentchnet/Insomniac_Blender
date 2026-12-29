@@ -1165,7 +1165,7 @@ class Resistance3Tests(unittest.TestCase):
     def test_vertex_coverage_is_enabled_per_game(self):
         for reader, coverage, light, terrain_light, emission in (
             (RatchetTodReader, True, True, True, True),
-            (ResistanceFomReader, True, True, False, False),
+            (ResistanceFomReader, True, True, True, True),
             (Resistance2Reader, True, False, False, False),
             (Resistance3Reader, True, True, True, False),
         ):

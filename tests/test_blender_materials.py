@@ -108,7 +108,10 @@ if bpy is not None:
             self.material_lifted_blend_modes = (
                 frozenset((2, 5)) if game_id == "RATCHET_TOD" else frozenset()
             )
-            self.vertex_light_scales_emission = game_id == "RATCHET_TOD"
+            self.vertex_light_scales_emission = game_id in (
+                "RATCHET_TOD",
+                "RESISTANCE_FOM",
+            )
             self.material_emission_disabled_control_mask = (
                 0x08 if game_id == "RESISTANCE_3" else 0
             )
@@ -641,7 +644,7 @@ class BlenderMaterialTests(unittest.TestCase):
                     )
                 )
 
-    def test_tod_vertex_light_scales_emitted_light(self) -> None:
+    def test_v1_vertex_light_scales_emitted_light(self) -> None:
         additive = self._additive_shader(0x770)
         masked = self._emission_fixture(0x106, material_word=0x0400_0008)
         for game_id, (shader, textures), target, socket in (
@@ -652,6 +655,7 @@ class BlenderMaterialTests(unittest.TestCase):
                 "Color",
             ),
             ("RATCHET_TOD", masked, "Principled BSDF", "Emission Color"),
+            ("RESISTANCE_FOM", masked, "Principled BSDF", "Emission Color"),
             ("RESISTANCE_2", masked, "Principled BSDF", "Emission Color"),
         ):
             with self.subTest(game=game_id, target=target):
@@ -668,7 +672,7 @@ class BlenderMaterialTests(unittest.TestCase):
                 )
                 nodes = material.node_tree.nodes
                 scale = nodes.get("R3_TIE_Vertex_Emission_Multiply")
-                if game_id != "RATCHET_TOD":
+                if game_id == "RESISTANCE_2":
                     self.assertIsNone(scale)
                     continue
 

@@ -159,15 +159,48 @@ offset/count at `0x04`/`0x08`, vertex count at `0x0A`, and the local
 `0x14`-byte vertex index at `0x0C`. Geometry comes from
 `ps3levelverts.dat:0x9000` and `0x9100`.
 
-Tie vertex `i16 +0x06` is the packed per-vertex light value shared with R3,
-using the same `abs(value)` decode: light is `abs / 0x4000` (clamped) and
-coverage is `(abs & 0x7F) / 128`. Opaque primitives carry coverage `127`.
-Blended soot and grime overlays are coplanar with the wall beneath them and
-fade through this coverage: the level20 overlay `0x16C` (blend mode 3, an
-opaque near-black BC1 map) uses `0` on its edges and `83` inside.
-Without the vertex coverage it draws as a hard black band. Blender multiplies
-albedo by the light and material alpha by the coverage, using the
-`InsomniacVertexColor` attribute.
+### Vertex light and coverage
+
+Tie and terrain region vertices store a painted light and a coverage in the `i16` at
+`+0x06`, with the same calculation as
+[Tools of Destruction](ratchet_tod.md#vertex-light-and-coverage). Light runs from 0 to
+2 in steps of `1/128`, and coverage from 0 to `127/128`. ReLunacy reads both values
+from RFoM Ties and regions too. We had no decrypted executable to check that against.
+The numbers below are from all 41 levels.
+
+**Light.** 20,290 of 38,204 Tie meshes and 35,146 of 98,948 regions have a light other
+than `1.0`:
+
+- On opaque Ties, 35% of the vertices are darker than `1.0` and 9% are brighter.
+- It agrees on both sides of 89% of the seams between painted Tie meshes and 92% of
+  those between painted regions.
+- No RFoM texture has a gamma bit set (bits 20 to 23 of the texture record's address
+  word at `0x08`: 0 of 23,764 albedo maps and 0 of 53,534 lightmaps). The PC
+  recompilation's 2,299 recorded render states do not write sRGB either. This means
+  the game multiplies the values as stored, unless its shaders convert them, which we
+  could not check. The importer therefore gives the painted light the sRGB curve, as
+  for TOD.
+- The importer multiplies the base color and the emission by it. That emission is
+  included follows ReLunacy's account of the engine. It was not checked on RFoM.
+
+**Coverage.** This is the alpha of blended surfaces:
+
+| Mode | Tie meshes that fade | Regions that fade |
+|---:|---:|---:|
+| `1` | 323 of 737 | 3,239 of 5,395 |
+| `2` | 0 of 24 | none exist |
+| `3` | 146 of 157 | 66 of 68 |
+| `4` | 14 of 865 | 0 of 930 |
+| `5` | 16 of 595 | 6 of 2,131 |
+| `6` | 89 of 564 | 52 of 137 |
+
+Soot and grime overlays lie flat on the wall beneath them and fade this way. The
+level20 overlay `0x16C` (mode 3, an opaque near-black BC1 map) has a coverage of `0` on
+its edges. Without it, the overlay draws as a hard black band.
+
+Opaque materials ignore the coverage. Cutouts (mode `4`) use it, unlike TOD's. All 14
+that fade are the same prop in 14 levels. A small part of it (46 of 398 vertices) has a
+coverage of `0` and is hidden.
 
 ## Materials and textures
 
@@ -228,6 +261,9 @@ does not carry a separate region transform, positions are baked as:
 ```text
 (signed_position + region_position) * 0.9144 / 256
 ```
+
+The fourth value of the position, at `+0x06`, is the painted
+[vertex light and coverage](#vertex-light-and-coverage).
 
 Section `0x9300` contains `0xC0`-byte Tie placements. A row-major 4x4 matrix
 begins at `0x00`; the Tie header pointer is at `0x8C`. Translation is

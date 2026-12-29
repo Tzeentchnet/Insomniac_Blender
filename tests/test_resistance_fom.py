@@ -84,6 +84,14 @@ def _vertex(
     data[offset + 12 : offset + stride] = bytes(stride - 12)
 
 
+def _surface_words(vertices: bytearray, words: tuple[int, ...]) -> None:
+    """Set the packed light and coverage of the Tie and the terrain region."""
+
+    for index, word in enumerate(words):
+        for start, stride in ((0x100, 0x14), (0x13C, 0x1A)):
+            struct.pack_into(">h", vertices, start + index * stride + 6, word)
+
+
 def _vegetation_vertex(
     data: bytearray,
     offset: int,
@@ -230,12 +238,9 @@ def _write_fixture(root: Path) -> None:
     )
     for index, xyz in enumerate(((0, 0, 0), (1, 0, 0), (0, 1, 0))):
         _vertex(vertices, 0x100 + index * 0x14, xyz, stride=0x14)
-    # Packed Tie light: opaque full light, then the two retail overlay
-    # coverages (83/128 interior and fully faded edge).
-    for index, packed in enumerate((0x407F, -0x4053, -0x4000)):
-        struct.pack_into(">h", vertices, 0x100 + index * 0x14 + 6, packed)
     for index, xyz in enumerate(((0, 0, 0), (256, 0, 0), (0, 256, 0))):
         _vertex(vertices, 0x13C + index * 0x1A, xyz, stride=0x1A)
+    _surface_words(vertices, (0x407F, -0x407F, 0x407F))
     for index, xyz in enumerate(
         ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
     ):
@@ -398,16 +403,7 @@ class ResistanceFomReaderTests(unittest.TestCase):
                     tie.meshes[0].positions,
                     ((0, 0, 0), (0.9144, 0, 0), (0, 0.9144, 0)),
                 )
-                np.testing.assert_allclose(
-                    tie.meshes[0].colors,
-                    (
-                        (1.0, 1.0, 1.0, 127 / 128),
-                        (1.0, 1.0, 1.0, 83 / 128),
-                        (1.0, 1.0, 1.0, 0.0),
-                    ),
-                    rtol=0,
-                    atol=1e-3,
-                )
+                self.assertIsNone(tie.meshes[0].colors)
 
                 shrub = reader.read_shrub(0xA00)
                 self.assertEqual(shrub.shader_tuids, (1,))
@@ -567,6 +563,55 @@ class ResistanceFomReaderTests(unittest.TestCase):
                     shader = ResistanceFomReader(source).read_shader(1)
                     self.assertEqual(shader.blend_mode, mode)
                     self.assertEqual(shader.alpha_mode, expected)
+
+    def test_surfaces_import_vertex_light_and_coverage(self) -> None:
+        def read(mode: int, words: tuple[int, int, int]):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _write_fixture(root)
+                main = bytearray((root / "ps3levelmain.dat").read_bytes())
+                # The Tie uses the first shader, the terrain the second.
+                main[0x300 + 0x1D] = main[0x380 + 0x1D] = mode
+                (root / "ps3levelmain.dat").write_bytes(main)
+                vertices = bytearray(
+                    (root / "ps3levelverts.dat").read_bytes()
+                )
+                _surface_words(vertices, words)
+                (root / "ps3levelverts.dat").write_bytes(vertices)
+                with GameSource.open(root) as source:
+                    reader = ResistanceFomReader(source)
+                    tie = reader.read_tie(0x2C0)
+                    terrain = reader.read_zones()[0].terrain_meshes
+                    return tie.meshes[0].colors, terrain[0].colors
+
+        # Light 1 with coverage 0, 83/128 (a soot overlay), and full.
+        faded = (-0x4000, 0x4053, -0x407F)
+        # Light 0.5, 1.5, and 0, as linear colors.
+        painted = (0x2000, -0x607F, 0x007F)
+        linear = (0.2140411, 2.5371499, 0.0)
+        partial = (0.0, 127 / 0x80, 127 / 0x80)
+        # Unlike TOD, cutouts fade as well.
+        for mode in (1, 2, 3, 4, 5, 6):
+            with self.subTest(mode=mode):
+                for colors in read(mode, faded):
+                    np.testing.assert_allclose(colors[:, :3], 1.0)
+                    np.testing.assert_allclose(
+                        colors[:, 3],
+                        (0.0, 83 / 0x80, 127 / 0x80),
+                    )
+                for colors in read(mode, painted):
+                    np.testing.assert_allclose(
+                        colors,
+                        np.column_stack((linear, linear, linear, partial)),
+                        rtol=1e-5,
+                    )
+        with self.subTest("opaque"):
+            self.assertTrue(
+                all(colors is None for colors in read(0, faded))
+            )
+            for colors in read(0, painted):
+                np.testing.assert_allclose(colors[:, 0], linear, rtol=1e-5)
+                np.testing.assert_allclose(colors[:, 3], 1.0)
 
     def test_reads_color_factor_and_detail_tiling(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

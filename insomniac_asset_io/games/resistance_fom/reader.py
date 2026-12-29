@@ -125,11 +125,8 @@ class ResistanceFomReader(RatchetTodReader):
     # RFoM lightmaps (0x5500) are not decoded yet.
     terrain_lightmaps = False
     tie_instance_lightmaps = False
-    # Tie vertex +0x06 packs baked light and the coverage that fades
-    # soot/grime overlay primitives into the surface beneath them.
-    tie_vertex_lighting = True
-    terrain_vertex_lighting = False
-    vertex_light_scales_emission = False
+    # One prop has a small cutout part with a coverage of zero, which hides it.
+    vertex_coverage_alpha_modes = ("MASK", "BLEND", "ADDITIVE")
     cubemap_resident_section = 0x9950
     old_engine_uv_animations = False
 
@@ -602,13 +599,22 @@ class ResistanceFomReader(RatchetTodReader):
                 len(shader_tuids),
                 self.main.endian,
                 f"Tie_{tuid:08X}",
-                decode_vertex_lighting=self.tie_vertex_lighting,
             )
             if shader_index >= self._shader_count:
                 raise FormatError(
                     f"Tie_{tuid:08X}: shader index {shader_index} is "
                     "outside the material table"
                 )
+            mesh.colors = self._decode_vertex_colors(
+                np.ndarray(
+                    shape=(vertex_count,),
+                    dtype=self.main.endian + "i2",
+                    buffer=vertex_buffer,
+                    offset=vertex_index * 0x14 + 6,
+                    strides=(0x14,),
+                ),
+                shader_index,
+            )
             meshes.append(mesh)
             shader_tuids.append(shader_index)
         return TieAsset(
@@ -1323,6 +1329,17 @@ class ResistanceFomReader(RatchetTodReader):
                 offset=8,
                 strides=(REGION_VERTEX_STRIDE, 2),
             ).astype(np.float32)
+            shader_index = self.main.u16(base + 0x4C)
+            colors = self._decode_vertex_colors(
+                np.ndarray(
+                    shape=(vertex_count,),
+                    dtype=self.main.endian + "i2",
+                    buffer=vertices,
+                    offset=6,
+                    strides=(REGION_VERTEX_STRIDE,),
+                ),
+                shader_index,
+            )
             indices = np.frombuffer(
                 self.source.read_slice(
                     self.vertices_path,
@@ -1335,10 +1352,11 @@ class ResistanceFomReader(RatchetTodReader):
             terrain.append(
                 TerrainMesh(
                     tuid=base,
-                    shader_index=self.main.u16(base + 0x4C),
+                    shader_index=shader_index,
                     positions=positions,
                     uvs=uvs,
                     indices=indices,
+                    colors=colors,
                 )
             )
         return terrain
