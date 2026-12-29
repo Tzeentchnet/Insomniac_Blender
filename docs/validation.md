@@ -219,7 +219,10 @@ checks that additive glows fade by the vertex coverage, that the vertex light of
 RFoM, and R3 scales emitted light, and that lightmapped terrain keeps faded and solid
 materials apart. `test_resistance_3.py` checks which games import vertex light and
 coverage, that R2 keeps the coverage only, R3's scale for the light, and that the frost
-and ice materials leave the light out. `test_ratchet_tod.py` checks that TOD Ties and UFrags import
+and ice materials leave the light out. It also checks where R3 stores the lightmap
+brightness scales. `test_blender_materials.py` checks the level reference, the brightness
+of terrain and Ties, and that Ties without a lightmap and other games are unchanged.
+`test_ratchet_tod.py` checks that TOD Ties and UFrags import
 the vertex light for every material, and the coverage for blended ones only.
 `test_resistance_fom.py` checks the same for RFoM Ties and terrain regions, where cutouts
 use the coverage too. The Metropolis test in `test_real_tod.py` checks the black meshes
@@ -227,7 +230,8 @@ of the `fade_b` Tie. The level20 test in `test_real_resistance_fom.py` counts th
 and faded terrain regions and checks a soot overlay.
 `test_blender_optional_geometry.py` verifies that instance GUIDs and mesh source
 names persist after save and reopen, that R2's unused lightmap indices do not split
-terrain materials, and that Tie material variants are chosen per mesh.
+terrain materials, that Tie material variants are chosen per mesh, and that R3 lightmap
+scales reach the terrain and Ties of a level.
 
 The ISO-gated regressions sweep every level:
 
@@ -275,10 +279,11 @@ reopens it, and verifies their persisted values. The same regression checks
 the exact grass, conifer, and track
 Tie material groups selected by R3 primitive byte `+0x26`, their vertex light
 and optional UV2, and 6,730 placed-Tie lightmap IDs. It decodes the target
-grass instance's 256x256 BC3 lightmap from zone `0x58E8829DE249D884`. For all
+grass instance's brightness scale and 256x256 BC3 lightmap from zone
+`0x58E8829DE249D884`. For all
 972 UFrag meshes in zone `0xEF2A7A01E249D922`, it verifies world bounds, the
-complete 0-to-1 UV1 range, the four painted light levels, lightmap index 109, and
-the decoded
+complete 0-to-1 UV1 range, the four painted light levels, lightmap index 109, its
+brightness scale, and the decoded
 1024x1024 BC3 lightmap read from the matching `lighting.dat` asset.
 Every zone's `0x5400` and `0x5410` descriptor identities must match. The
 regression also decodes `TRACK_CHECKPOINT_7`'s nontrivial 128x128 BC1
@@ -301,8 +306,8 @@ terrain-light data:
 
 This checks point-domain vertex-light attributes, `LightmapUV`, packed sRGB
 zone-lightmap images, Non-Color directional images, paired 4096x2116 Tie
-atlases, all per-object atlas transforms, and the radiosity-normal-map basis
-graphs for both terrain and Ties. The tool saves and reopens the file, then
+atlases, all per-object atlas transforms and lightmap brightness values, and the
+radiosity-normal-map basis and brightness graphs for both terrain and Ties. The tool saves and reopens the file, then
 revalidates packed images and node graphs.
 
 For visual comparison, retain a pre-composition scene and the validated

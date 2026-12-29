@@ -180,7 +180,8 @@ directional = map.r * w0 + map.g * w1 + map.b * w2
 ```
 
 The imported material multiplies base albedo, the vertex light, the
-sRGB `0x5400` map, and this scalar directional response. For materials with a
+sRGB `0x5400` map, this scalar directional response, and the lightmap's
+[brightness](#lightmap-brightness). For materials with a
 normal map, the reconstructed tangent normal drives the basis weights;
 otherwise `(0, 0, 1)` produces the coefficient average. Terrain retains
 individual paired images. Ties pack both maps into equal-layout compact
@@ -252,11 +253,13 @@ second layer. The importer draws the first layer only.
 
 ## Lightmap brightness
 
-The importer does not use these values yet.
+Lightmap textures are normalized: the brightest texel of each is close to 1. A stored
+scale restores the real brightness:
 
-Each lightmap has a brightness scale. The fragment programs multiply the lightmap by the
-directional response and by one more value, which comes from the vertex program. ReLunacy
-traces it to these fields, each multiplied by `256 / 65535`:
+```text
+scale = u16 * 256 / 65535
+light = lightmap * directional * scale
+```
 
 | Record | Offset | Range on lit surfaces (10th percentile, median, 90th) |
 |---|---:|---|
@@ -264,12 +267,41 @@ traces it to these fields, each multiplied by `256 / 65535`:
 | UFrag | `u16 +0x68` | 0.09, 1.12, 9.68 |
 
 It is set on 263,888 of the 263,925 lit Tie placements and on all 17,793 lit UFrags. Each
-of the 442 lightmaps used by UFrags has exactly one value. Because it is not applied,
-lightmapped surfaces are too bright or too dark compared with each other.
+of the 442 lightmaps used by UFrags has exactly one value.
+
+ReLunacy traced these fields and the unit in the executable of a later Ratchet & Clank
+game. It also describes scales for materials without a directional map (Tie `+0x66`, UFrag
+`+0x6A`). No material program on the R3 disc uses that variant.
+
+**Evidence.** All 21 lightmapped material programs on the disc multiply the lightmap by
+the directional response and by one value from the vertex program. That program is in the
+executable, so we checked the fields on the geometry of seven levels, where Ties with
+different lightmaps share an edge:
+
+- On six levels the light on both sides differs by a factor of 1.5 to 2.7 (median)
+  without the scale, and by 1.14 to 1.21 with it. With shuffled scales it differs by 1.8
+  to 3.5.
+- On the same levels the best-fitting exponent for the scale is 0.95 to 1.00, so it is
+  linear.
+- `haven_town_center` stores some places twice, in zones that are lit differently.
+  Within one zone it agrees like the others.
+- Open areas have the same light on Ties and UFrags, so both fields use the same unit.
+
+**Exposure.** With the scale, open areas have a light of only 0.04 to 0.34. The game
+brightens the picture with an exposure value. We do not know it, so the importer uses a
+reference for each level instead: the 90th percentile of the light in 400 samples of its
+lightmaps, weighted by size. The references of the 26 levels with lightmaps are 0.03 to
+0.32. The importer divides every scale by the reference. Open areas then have a light of
+about 1, like Mobys and plants, which have no lightmap.
+
+The result is stored as `insomniac_lightmap_brightness` on Tie objects and on terrain
+materials. The stored scale is kept as `insomniac_lightmap_scale`, and the reference as
+`insomniac_lightmap_reference` on the level's root. Lit base color is limited to 1, because
+a higher value adds light with every bounce in Cycles.
 
 The 35,820 Tie placements without a lightmap can have baked light per vertex instead.
 ReLunacy places its offset in the zone's `lighting.dat` data at `u32 +0x54`. It is not
-imported either.
+imported.
 
 ## Animation profile
 

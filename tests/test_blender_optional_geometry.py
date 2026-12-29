@@ -56,6 +56,7 @@ if bpy is not None:
         AssetKind,
         CollisionMesh,
         CollisionPrimitive,
+        DecodedTexture,
         GameplayArea,
         GameplayClue,
         GameplayClueGroup,
@@ -70,6 +71,7 @@ if bpy is not None:
         PlacedInstance,
         ShaderInfo,
         TerrainMesh,
+        TextureInfo,
         TieAsset,
         UvAnimation,
         Zone,
@@ -615,6 +617,79 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
         tie = tuple(level_collection.children["Static Props"].objects)[0]
 
         self.assertEqual(tie["insomniac_lightmap_index"], 17)
+
+    def test_level_lightmap_scales_reach_terrain_and_ties(self) -> None:
+        def texture(index: int) -> DecodedTexture:
+            info = TextureInfo(index, index, 0x06, 1, 4, 4, 0, 0)
+            return DecodedTexture(info, np.full((4, 4, 4), 255, np.uint8))
+
+        scales = {0: 0.5, 1: 0.05, 2: 0.5}
+        textures = {index: texture(index) for index in scales}
+        reader = _LevelReader()
+        reader.game_id = "RESISTANCE_3"
+        reader.asset_prefix = "R3"
+        reader.terrain_lightmaps = True
+        reader.tie_instance_lightmaps = True
+        reader.zone_directional_lightmaps = True
+        reader.lightmap_scales_brightness = True
+        reader.read_shader = lambda tuid: ShaderInfo(
+            tuid, None, None, None, None, material_word=0
+        )
+        reader.zone_lightmap_infos = lambda _zone: {
+            index: value.info for index, value in textures.items()
+        }
+        reader.zone_directional_lightmap_infos = reader.zone_lightmap_infos
+        reader.read_zone_lightmap = lambda _zone, index: textures[index]
+        reader.read_zone_directional_lightmap = reader.read_zone_lightmap
+        zone = reader.zones[0]
+        zone.shader_tuids = (0x51,)
+        zone.lightmaps = {index: textures[index] for index in (0, 1)}
+        zone.directional_lightmaps = dict(zone.lightmaps)
+        zone.terrain_meshes = [
+            TerrainMesh(
+                tuid=index,
+                shader_index=0,
+                positions=np.eye(3, dtype=np.float32),
+                uvs=np.zeros((3, 2), dtype=np.float32),
+                indices=np.asarray((0, 1, 2), dtype=np.int32),
+                secondary_uvs=np.zeros((3, 2), dtype=np.float32),
+                lightmap_index=index,
+                lightmap_scale=scales[index],
+            )
+            for index in (0, 1)
+        ]
+        zone.tie_instances = [
+            PlacedInstance(
+                asset_tuid=3,
+                instance_tuid=30,
+                name="Tie_0",
+                matrix=np.eye(4, dtype=np.float32),
+                lightmap_index=2,
+                lightmap_zone_tuid=0,
+                lightmap_scale=scales[2],
+            )
+        ]
+
+        result = import_level(
+            bpy.context,
+            reader,
+            LevelImportOptions(vegetation=False, gameplay=False),
+            source_path="fixture",
+        )
+
+        name = "insomniac_lightmap_brightness"
+        level = result.root.users_collection[0]
+        terrain = level.children["Terrain"].objects[0].data
+        tie = level.children["Static Props"].objects[0]
+        self.assertAlmostEqual(
+            result.root["insomniac_lightmap_reference"],
+            0.5,
+            places=5,
+        )
+        for material, brightness in zip(terrain.materials, (1.0, 0.1)):
+            self.assertAlmostEqual(material[name], brightness, places=5)
+        self.assertAlmostEqual(tie[name], 1.0, places=5)
+        self.assertEqual(tie["insomniac_lightmap_scale"], 0.5)
 
     def test_faded_terrain_does_not_split_on_unused_lightmaps(self) -> None:
         def terrain(lightmap_index: int, coverage: float | None):

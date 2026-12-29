@@ -80,6 +80,8 @@ SECT_UFRAG_INDICES = 0x6100
 SECT_UFRAGS = 0x6200
 SECT_ZONE_LIGHTMAPS = 0x5400
 SECT_ZONE_DIRECTIONAL_LIGHTMAPS = 0x5410
+# Lightmap brightness scales are stored as u16 values in this unit.
+LIGHTMAP_SCALE_UNIT = 256.0 / 0xFFFF
 SECT_UFRAG_SHADER_TABLE = 0x71A0
 SECT_TIE_TUID_TABLE = 0x7200
 SECT_TIE_INSTANCES = 0x7240
@@ -212,6 +214,11 @@ class Resistance2Reader:
     vertex_light_scales_emission = False
     tie_secondary_uvs = False
     tie_instance_lightmaps = False
+    # Offsets of the lightmap brightness scale in Tie placements and UFrags.
+    tie_lightmap_scale_offset: int | None = None
+    terrain_lightmap_scale_offset: int | None = None
+    # Whether the lightmap scales are proven to be a brightness multiplier.
+    lightmap_scales_brightness = False
 
     def __init__(self, source: GameSource) -> None:
         self.source = source
@@ -2371,6 +2378,17 @@ class Resistance2Reader:
         lightmap_index = ighw.i16(instance_offset + 0x5A)
         return lightmap_index if lightmap_index >= 0 else None
 
+    @staticmethod
+    def _lightmap_scale(
+        ighw: IghwFile,
+        record_offset: int,
+        lightmap_index: int | None,
+        scale_offset: int | None,
+    ) -> float | None:
+        if lightmap_index is None or scale_offset is None:
+            return None
+        return ighw.u16(record_offset + scale_offset) * LIGHTMAP_SCALE_UNIT
+
     def _parse_zone(self, ighw: IghwFile, tuid: int) -> Zone:
         shader_tuids = self._read_shader_table(ighw, SECT_UFRAG_SHADER_TABLE)
         terrain = self._parse_terrain(ighw)
@@ -2432,6 +2450,12 @@ class Resistance2Reader:
                         lightmap_index=lightmap_index,
                         lightmap_zone_tuid=(
                             tuid if lightmap_index is not None else None
+                        ),
+                        lightmap_scale=self._lightmap_scale(
+                            ighw,
+                            base,
+                            lightmap_index,
+                            self.tie_lightmap_scale_offset,
                         ),
                     )
                 )
@@ -2889,6 +2913,9 @@ class Resistance2Reader:
             index_count = ighw.u16(base + 0x48)
             vertex_count = ighw.u16(base + 0x4A)
             raw_lightmap_index = ighw.u16(base + 0x4E)
+            lightmap_index = (
+                None if raw_lightmap_index == 0xFFFF else raw_lightmap_index
+            )
             shader_index = ighw.u16(base + 0x50)
             position = np.asarray(
                 ighw.vec3(base + self.terrain_position_offset),
@@ -2954,10 +2981,12 @@ class Resistance2Reader:
                     indices=mesh_indices,
                     secondary_uvs=secondary_uvs,
                     colors=colors,
-                    lightmap_index=(
-                        None
-                        if raw_lightmap_index == 0xFFFF
-                        else raw_lightmap_index
+                    lightmap_index=lightmap_index,
+                    lightmap_scale=self._lightmap_scale(
+                        ighw,
+                        base,
+                        lightmap_index,
+                        self.terrain_lightmap_scale_offset,
                     ),
                 )
             )

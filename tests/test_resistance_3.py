@@ -1030,6 +1030,25 @@ class Resistance3Tests(unittest.TestCase):
             (0.0, 1 / 0x80, 127 / 0x80),
         )
 
+    def test_reads_the_brightness_scale_of_terrain_lightmaps(self):
+        data = bytearray(_terrain_zone().data)
+        struct.pack_into(">H", data, 0x168, 0x0180)
+        parsed = IghwFile(data, label="Scaled terrain fixture")
+
+        r2_terrain = object.__new__(Resistance2Reader)._parse_terrain(parsed)
+        r3_terrain = object.__new__(Resistance3Reader)._parse_terrain(parsed)
+
+        self.assertIsNone(r2_terrain[0].lightmap_scale)
+        self.assertAlmostEqual(
+            r3_terrain[0].lightmap_scale,
+            0x0180 * 256 / 0xFFFF,
+        )
+
+        struct.pack_into(">H", data, 0x14E, 0xFFFF)
+        parsed = IghwFile(data, label="Terrain fixture without a lightmap")
+        terrain = object.__new__(Resistance3Reader)._parse_terrain(parsed)
+        self.assertIsNone(terrain[0].lightmap_scale)
+
     def test_reads_zone_lightmap_from_matching_lighting_asset(self):
         parsed = _terrain_zone()
         zone_data = bytes(parsed.data)
@@ -1261,6 +1280,31 @@ class Resistance3Tests(unittest.TestCase):
         struct.pack_into(">h", data, 0x5A, -1)
         parsed = IghwFile(data, label="Unlit Tie instance fixture")
         self.assertIsNone(r3._tie_instance_lightmap_index(parsed, 0))
+
+    def test_reads_the_brightness_scale_of_tie_lightmaps(self):
+        data = bytearray(0x80)
+        struct.pack_into(">4sHHI", data, 0, b"IGHW", 1, 1, 0)
+        struct.pack_into(">3H", data, 0x64, 0x0080, 0x4000, 0x7000)
+        parsed = IghwFile(data, label="Scaled Tie instance fixture")
+        r3 = Resistance3Reader
+
+        self.assertAlmostEqual(
+            r3._lightmap_scale(parsed, 0, 23, r3.tie_lightmap_scale_offset),
+            0x0080 * 256 / 0xFFFF,
+        )
+        self.assertIsNone(
+            r3._lightmap_scale(parsed, 0, None, r3.tie_lightmap_scale_offset)
+        )
+
+    def test_only_resistance_3_applies_lightmap_scales(self):
+        for reader, applied in (
+            (RatchetTodReader, False),
+            (ResistanceFomReader, False),
+            (Resistance2Reader, False),
+            (Resistance3Reader, True),
+        ):
+            with self.subTest(game=reader.game_id):
+                self.assertIs(reader.lightmap_scales_brightness, applied)
 
     def test_decodes_embedded_texture_when_high_mip_is_absent(self):
         with tempfile.TemporaryDirectory() as temporary:

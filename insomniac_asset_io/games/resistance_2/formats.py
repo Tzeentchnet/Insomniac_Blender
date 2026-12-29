@@ -363,7 +363,7 @@ class PlacedInstance:
     group: int = 0
     lightmap_index: int | None = None
     lightmap_zone_tuid: int | None = None
-    # Authored per-placement baked-light scale, where a game stores one.
+    # Brightness the game multiplies the lightmap by, where it stores one.
     lightmap_scale: float | None = None
     source_guid: str | None = None
     # Old-engine gameplay class number and its kVTGenEnums name.
@@ -381,6 +381,8 @@ class TerrainMesh:
     secondary_uvs: FloatArray | None = None
     colors: FloatArray | None = None
     lightmap_index: int | None = None
+    # Brightness the game multiplies the lightmap by, where it stores one.
+    lightmap_scale: float | None = None
     uv_animation: UvAnimation | None = None
 
 

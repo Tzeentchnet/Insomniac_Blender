@@ -865,6 +865,186 @@ class BlenderMaterialTests(unittest.TestCase):
                 expected,
             )
 
+    def _lightmap_scale_fixture(
+        self,
+        game_id: str = "RESISTANCE_3",
+    ) -> tuple[_MaterialFactory, Zone, dict[int, DecodedTexture]]:
+        """Return two lightmaps of equal color, one with 8x the scale."""
+
+        zone_tuid = 0x1020_3040_5060_7080
+        shader = ShaderInfo(0x1234, None, None, None, None, material_word=0)
+        reader = _MaterialReader(game_id, shader, {})
+        lightmaps = {
+            index: self._decoded_texture(index, tuid=zone_tuid, value=192)
+            for index in (3, 4)
+        }
+        reader.tie_instance_lightmaps = True
+        reader.lightmap_scales_brightness = game_id == "RESISTANCE_3"
+        reader.zone_lightmap_infos = lambda _zone_tuid: {
+            index: texture.info for index, texture in lightmaps.items()
+        }
+        reader.read_zone_lightmap = lambda _zone, index: lightmaps[index]
+        reader.directional_lightmaps = {
+            index: self._decoded_texture(index, tuid=zone_tuid, value=128)
+            for index in lightmaps
+        }
+        matrix = np.eye(4, dtype=np.float32)
+        zone = Zone(
+            tuid=zone_tuid,
+            tie_instances=[
+                PlacedInstance(
+                    asset_tuid=1,
+                    instance_tuid=index,
+                    name=f"Tie_{index}",
+                    matrix=matrix,
+                    lightmap_index=index,
+                    lightmap_zone_tuid=zone_tuid,
+                    lightmap_scale=scale,
+                )
+                for index, scale in ((3, 0.25), (4, 2.0))
+            ]
+            + [
+                PlacedInstance(
+                    asset_tuid=1,
+                    instance_tuid=5,
+                    name="Tie_Without_Lightmap",
+                    matrix=matrix,
+                )
+            ],
+            terrain_meshes=[],
+            shader_tuids=(),
+        )
+        factory = _MaterialFactory(reader, True, [])
+        factory.prepare_lightmap_brightness((zone,))
+        factory.prepare_tie_lightmap_atlas((zone,))
+        return factory, zone, lightmaps
+
+    def test_r3_lightmap_scales_are_relative_to_the_bright_areas(self) -> None:
+        factory, zone, _lightmaps = self._lightmap_scale_fixture()
+
+        # Half of the texels belong to the brighter map, so it is the
+        # reference: linear color x directional response x scale.
+        light = ((192 / 255 + 0.055) / 1.055) ** 2.4 * (128 / 255)
+        self.assertAlmostEqual(
+            factory.lightmap_reference,
+            light * 2.0,
+            places=5,
+        )
+
+        objects = []
+        for instance in zone.tie_instances:
+            obj = bpy.data.objects.new(instance.name, None)
+            self.addCleanup(bpy.data.objects.remove, obj)
+            factory.apply_tie_lightmap_transform(obj, instance)
+            objects.append(obj)
+        dark, bright, unlit = objects
+        name = "insomniac_lightmap_brightness"
+        self.assertAlmostEqual(bright[name], 1.0 / light, places=4)
+        self.assertAlmostEqual(dark[name], bright[name] / 8.0, places=4)
+        self.assertNotIn(name, unlit)
+
+        # A stored scale of 0 must not read as a missing brightness.
+        zone.tie_instances[0].lightmap_scale = 0.0
+        factory.apply_tie_lightmap_transform(dark, zone.tie_instances[0])
+        self.assertGreater(dark[name], 1e-5)
+        self.assertLess(dark[name], 1e-3)
+
+    def test_r3_tie_material_applies_the_lightmap_brightness(self) -> None:
+        factory, _zone, _lightmaps = self._lightmap_scale_fixture()
+
+        nodes = factory.vertex_lit_material(
+            0x1234,
+            variant_kind="TIE",
+            lightmapped=True,
+        ).node_tree.nodes
+
+        multiply = nodes["R3_TIE_Lightmap_Brightness_Multiply"]
+        attribute = nodes["R3_TIE_Lightmap_Brightness"]
+        missing = nodes["R3_TIE_Lightmap_Brightness_Missing"]
+        brightness = nodes["R3_TIE_Lightmap_Brightness_Or_One"]
+        self.assertEqual(
+            nodes["Principled BSDF"]
+            .inputs["Base Color"]
+            .links[0]
+            .from_node,
+            multiply,
+        )
+        self.assertTrue(multiply.use_clamp)
+        self.assertEqual(
+            multiply.inputs[1].links[0].from_node,
+            nodes["R3_TIE_Directional_Multiply"],
+        )
+        self.assertEqual(multiply.inputs[2].links[0].from_node, brightness)
+        self.assertEqual(attribute.attribute_type, "OBJECT")
+        self.assertEqual(
+            attribute.attribute_name,
+            "insomniac_lightmap_brightness",
+        )
+        self.assertEqual(brightness.operation, "ADD")
+        self.assertEqual(brightness.inputs[0].links[0].from_node, attribute)
+        self.assertEqual(brightness.inputs[1].links[0].from_node, missing)
+        self.assertEqual(missing.operation, "COMPARE")
+        self.assertEqual(missing.inputs[0].links[0].from_node, attribute)
+
+    def test_r3_terrain_material_applies_the_lightmap_brightness(self) -> None:
+        factory, zone, lightmaps = self._lightmap_scale_fixture()
+
+        dark, bright = (
+            factory.terrain_material(
+                0x1234,
+                zone.tuid,
+                index,
+                lightmaps[index],
+                factory.reader.directional_lightmaps[index],
+                vertex_colors=False,
+                lightmap_scale=scale,
+            )
+            for index, scale in ((3, 0.25), (4, 2.0))
+        )
+
+        for material, scale in ((dark, 0.25), (bright, 2.0)):
+            nodes = material.node_tree.nodes
+            multiply = nodes["R3_Terrain_Lightmap_Brightness_Multiply"]
+            value = nodes["R3_Terrain_Lightmap_Brightness"].outputs["Value"]
+            self.assertEqual(
+                nodes["Principled BSDF"]
+                .inputs["Base Color"]
+                .links[0]
+                .from_node,
+                multiply,
+            )
+            self.assertTrue(multiply.use_clamp)
+            self.assertAlmostEqual(
+                value.default_value,
+                scale / factory.lightmap_reference,
+                places=4,
+            )
+            self.assertEqual(material["insomniac_lightmap_scale"], scale)
+            self.assertAlmostEqual(
+                material["insomniac_lightmap_brightness"],
+                value.default_value,
+                places=4,
+            )
+
+    def test_unproven_lightmap_scales_are_not_applied(self) -> None:
+        factory, zone, _lightmaps = self._lightmap_scale_fixture("RATCHET_TOD")
+
+        self.assertIsNone(factory.lightmap_reference)
+        obj = bpy.data.objects.new("Tie", None)
+        self.addCleanup(bpy.data.objects.remove, obj)
+        factory.apply_tie_lightmap_transform(obj, zone.tie_instances[0])
+        self.assertIn("insomniac_lightmap_uv_scale", obj)
+        self.assertNotIn("insomniac_lightmap_brightness", obj)
+        material = factory.vertex_lit_material(
+            0x1234,
+            variant_kind="TIE",
+            lightmapped=True,
+        )
+        self.assertNotIn(
+            "R3_TIE_Lightmap_Brightness_Multiply",
+            material.node_tree.nodes,
+        )
+
     def test_r3_directional_material_survives_save_and_reopen(self) -> None:
         shader_tuid = 0x1234
         zone_tuid = 0x1020_3040_5060_7080

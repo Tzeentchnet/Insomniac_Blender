@@ -171,10 +171,15 @@ def _validate_directional_lightmaps(
             )
             is None
             or material.node_tree.nodes.get("R3_Terrain_RNM_Factor") is None
+            or material.node_tree.nodes.get(
+                "R3_Terrain_Lightmap_Brightness_Multiply"
+            )
+            is None
             for material in terrain_materials
         ):
             raise RuntimeError(
-                "R3 terrain materials do not compose directional lightmaps"
+                "R3 terrain materials do not compose directional lightmaps "
+                "and their brightness"
             )
     if expected_ties:
         tie_atlases = [
@@ -215,10 +220,15 @@ def _validate_directional_lightmaps(
             )
             is None
             or material.node_tree.nodes.get("R3_TIE_RNM_Factor") is None
+            or material.node_tree.nodes.get(
+                "R3_TIE_Lightmap_Brightness_Multiply"
+            )
+            is None
             for material in tie_materials
         ):
             raise RuntimeError(
-                "R3 Tie materials do not compose the directional atlas"
+                "R3 Tie materials do not compose the directional atlas "
+                "and the lightmap brightness"
             )
     return terrain_count, tie_count
 
@@ -569,6 +579,7 @@ def main() -> int:
         if len(lit_ties) < args.expect_tie_lightmaps or any(
             "insomniac_lightmap_uv_scale" not in obj
             or "insomniac_lightmap_uv_offset" not in obj
+            or "insomniac_lightmap_brightness" not in obj
             or "LightmapUV" not in obj.data.uv_layers
             or "InsomniacVertexColor" not in obj.data.color_attributes
             for obj in lit_ties

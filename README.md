@@ -141,7 +141,7 @@ both fields from `PARAM.SFO`.
 | Diffuse, reconstructed normal, packed red-gloss response, signed RGBA detail maps, albedo-colored packed-blue emission, and the Goliath wet-leg overlay | Supported in the default material mode for verified standard materials |
 | Additional shader references | R3 effect slots and custom-program detail maps remain metadata-only unless their individual runtime composition is proven |
 | DXT and common uncompressed textures | Supported, including global texture bundles |
-| Zone Tie placement and terrain (`UFrag`) | Supported, including R3's Tie material selector, Tie/UFrag vertex lighting and UV2/UV1, paired baked/directional zone maps, and compact-atlas per-instance Tie lighting |
+| Zone Tie placement and terrain (`UFrag`) | Supported, including R3's Tie material selector, Tie/UFrag vertex lighting and UV2/UV1, paired baked/directional zone maps with their brightness, and compact-atlas per-instance Tie lighting |
 | Gameplay Moby placement | Supported as linked static mesh instances |
 | Shrub and foliage geometry and placement | Supported through the verified shared Shrub and V3 foliage layouts; Shrub metadata and Foliage card centers, offsets, authored normals, and raw runtime words are preserved as point attributes; the Foliage normals drive Blender custom-normal shading while camera-facing motion remains runtime-only |
 | Level collision | Optional terrain and Tie triangle/primitive collision from regional `collision.dat`; disabled by default |

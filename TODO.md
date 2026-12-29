@@ -171,9 +171,7 @@ lack evidence.
 
 The data for these is located. They are in the suggested order.
 
-- [ ] R3 lightmap brightness scale (Tie placement `+0x64`, UFrag `+0x68`).
-  Without it, lightmapped surfaces are too bright or too dark compared with
-  each other. See
+- [x] R3 lightmap brightness scale (Tie placement `+0x64`, UFrag `+0x68`). See
   [Lightmap brightness](docs/formats/resistance_3.md#lightmap-brightness).
 - [ ] RFoM baked lightmaps (`0x5500`), with the lightmap UVs and light color of
   terrain and Ties. Whether the three channels are light directions is not

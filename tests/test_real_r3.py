@@ -693,6 +693,10 @@ class RealResistance3FoliageTests(unittest.TestCase):
             3,
         )
         self.assertEqual(target_grass.lightmap_index, 173)
+        self.assertAlmostEqual(
+            target_grass.lightmap_scale,
+            10 * 256 / 0xFFFF,
+        )
         self.assertEqual(
             target_grass.lightmap_zone_tuid,
             0x58E8_829D_E249_D884,
@@ -780,6 +784,10 @@ class RealResistance3FoliageTests(unittest.TestCase):
         self.assertEqual(
             {mesh.lightmap_index for mesh in terrain_zone.terrain_meshes},
             {109},
+        )
+        self.assertEqual(
+            {mesh.lightmap_scale for mesh in terrain_zone.terrain_meshes},
+            {22 * 256 / 0xFFFF},
         )
         self.assertEqual(set(terrain_zone.lightmaps), {109})
         self.assertEqual(set(terrain_zone.directional_lightmaps), {109})

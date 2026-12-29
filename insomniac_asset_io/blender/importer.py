@@ -82,6 +82,10 @@ _TIE_LIGHTMAP_ATLAS_WIDTHS = (4096, 8192)
 _TIE_LIGHTMAP_ATLAS_MAX_HEIGHT = 8192
 _TIE_LIGHTMAP_SCALE_ATTRIBUTE = "insomniac_lightmap_uv_scale"
 _TIE_LIGHTMAP_OFFSET_ATTRIBUTE = "insomniac_lightmap_uv_offset"
+_LIGHTMAP_BRIGHTNESS_ATTRIBUTE = "insomniac_lightmap_brightness"
+# How the light that a level's lightmaps are shown relative to is measured.
+_LIGHTMAP_REFERENCE_SAMPLES = 400
+_LIGHTMAP_REFERENCE_PERCENTILE = 0.9
 _RNM_BASIS = (
     (math.sqrt(2.0 / 3.0), 0.0, math.sqrt(1.0 / 3.0)),
     (-math.sqrt(1.0 / 6.0), math.sqrt(1.0 / 2.0), math.sqrt(1.0 / 3.0)),
@@ -259,7 +263,7 @@ class _MaterialFactory:
         )
         self.materials: dict[int, bpy.types.Material] = {}
         self.terrain_materials: dict[
-            tuple[int, int, int | None, bool],
+            tuple[int, int, int | None, float | None, bool],
             bpy.types.Material,
         ] = {}
         self.vertex_lit_materials: dict[
@@ -272,6 +276,7 @@ class _MaterialFactory:
             tuple[int, int],
             tuple[float, float, float, float],
         ] = {}
+        self.lightmap_reference: float | None = None
         self.images: dict[
             tuple[int, str, str],
             bpy.types.Image,
@@ -292,6 +297,110 @@ class _MaterialFactory:
             + len(self.terrain_materials)
             + len(self.vertex_lit_materials)
         )
+
+    def prepare_lightmap_brightness(self, zones: Iterable[Zone]) -> None:
+        """Measure the light that the level's lightmaps are shown relative to.
+
+        The game multiplies each lightmap by a stored scale and brightens the
+        result with its exposure, which is not known. The lit surfaces are
+        therefore shown relative to the level's bright areas. Those come out
+        at about 1, like the surfaces that have no lightmap.
+        """
+
+        if not self.enabled or not getattr(
+            self.reader,
+            "lightmap_scales_brightness",
+            False,
+        ):
+            return
+        scales: dict[tuple[int, int], float] = {}
+        for zone in zones:
+            for terrain in zone.terrain_meshes:
+                if (
+                    terrain.lightmap_index is not None
+                    and terrain.lightmap_scale is not None
+                ):
+                    scales[(zone.tuid, terrain.lightmap_index)] = (
+                        terrain.lightmap_scale
+                    )
+            for instance in zone.tie_instances:
+                if (
+                    instance.lightmap_zone_tuid is not None
+                    and instance.lightmap_index is not None
+                    and instance.lightmap_scale is not None
+                ):
+                    scales[
+                        (instance.lightmap_zone_tuid, instance.lightmap_index)
+                    ] = instance.lightmap_scale
+        references = []
+        sizes = []
+        for key in sorted(scales):
+            info = self.reader.zone_lightmap_infos(key[0]).get(key[1])
+            if info is not None and scales[key] > 0.0:
+                references.append(key)
+                sizes.append(info.width * info.height)
+        if not references:
+            return
+
+        # Every sample stands for the same number of texels.
+        ends = np.cumsum(sizes, dtype=np.float64)
+        samples = (
+            np.arange(_LIGHTMAP_REFERENCE_SAMPLES) + 0.5
+        ) * (ends[-1] / _LIGHTMAP_REFERENCE_SAMPLES)
+        chosen, repeats = np.unique(
+            np.searchsorted(ends, samples),
+            return_counts=True,
+        )
+        lights: list[np.ndarray] = []
+        weights: list[np.ndarray] = []
+        for index, repeat in zip(chosen.tolist(), repeats.tolist()):
+            key = references[index]
+            try:
+                light = self._lightmap_light(
+                    self.reader.read_zone_lightmap(*key).rgba,
+                    self.reader.read_zone_directional_lightmap(*key).rgba,
+                )
+            except InsomniacError:
+                # Reported when the lightmap itself is imported.
+                continue
+            lights.append(light * scales[key])
+            weights.append(np.full(light.size, repeat / light.size))
+        if not lights:
+            return
+        values = np.concatenate(lights)
+        order = np.argsort(values)
+        totals = np.cumsum(np.concatenate(weights)[order])
+        position = np.searchsorted(
+            totals,
+            totals[-1] * _LIGHTMAP_REFERENCE_PERCENTILE,
+        )
+        reference = float(values[order[min(position, order.size - 1)]])
+        if reference > 0.0:
+            self.lightmap_reference = reference
+
+    @staticmethod
+    def _lightmap_light(
+        lightmap: np.ndarray,
+        directional: np.ndarray,
+    ) -> np.ndarray:
+        """Return the luminance of every fourth texel on a flat surface."""
+
+        texels = _srgb_to_linear(
+            lightmap[::4, ::4, :3].astype(np.float32) / 255.0
+        )
+        height, width = texels.shape[:2]
+        rows = np.arange(height) * directional.shape[0] // height
+        columns = np.arange(width) * directional.shape[1] // width
+        response = (
+            directional[rows[:, np.newaxis], columns, :3].mean(axis=2) / 255.0
+        )
+        luminance = texels @ np.array((0.2126, 0.7152, 0.0722), np.float32)
+        return (luminance * response).ravel()
+
+    def lightmap_brightness(self, scale: float | None) -> float | None:
+        if self.lightmap_reference is None or scale is None:
+            return None
+        return scale / self.lightmap_reference
 
     def prepare_tie_lightmap_atlas(
         self,
@@ -644,12 +753,7 @@ class _MaterialFactory:
         block_width = source_width // width
         block_height = source_height // height
         encoded = rgba.astype(np.float32) * np.float32(1.0 / 255.0)
-        rgb = encoded[..., :3]
-        linear_rgb = np.where(
-            rgb <= 0.04045,
-            rgb / 12.92,
-            ((rgb + 0.055) / 1.055) ** 2.4,
-        )
+        linear_rgb = _srgb_to_linear(encoded[..., :3])
         reduced_rgb = linear_rgb.reshape(
             height,
             block_height,
@@ -868,6 +972,7 @@ class _MaterialFactory:
         directional_lightmap: DecodedTexture | None = None,
         *,
         vertex_colors: bool,
+        lightmap_scale: float | None = None,
     ) -> bpy.types.Material:
         base_material = self.material(shader_tuid)
         if not self.enabled or (
@@ -876,7 +981,13 @@ class _MaterialFactory:
             and directional_lightmap is None
         ):
             return base_material
-        key = (zone_tuid, shader_tuid, lightmap_index, vertex_colors)
+        key = (
+            zone_tuid,
+            shader_tuid,
+            lightmap_index,
+            lightmap_scale,
+            vertex_colors,
+        )
         cached = self.terrain_materials.get(key)
         if cached is not None:
             return cached
@@ -990,6 +1101,20 @@ class _MaterialFactory:
                 material["insomniac_directional_lightmap_image"] = (
                     directional_image.name
                 )
+            brightness = self.lightmap_brightness(lightmap_scale)
+            if lightmap is not None and brightness is not None:
+                value = material.node_tree.nodes.new("ShaderNodeValue")
+                value.name = "R3_Terrain_Lightmap_Brightness"
+                value.label = "R3 lightmap scale / level reference"
+                value.outputs["Value"].default_value = brightness
+                color_output = self._multiply_lightmap_brightness(
+                    material,
+                    color_output,
+                    value.outputs["Value"],
+                    prefix="R3_Terrain",
+                )
+                material["insomniac_lightmap_scale"] = lightmap_scale
+                material[_LIGHTMAP_BRIGHTNESS_ATTRIBUTE] = brightness
             material.node_tree.links.new(
                 color_output,
                 color_socket,
@@ -1198,7 +1323,10 @@ class _MaterialFactory:
         material["insomniac_lightmap_image"] = self.tie_lightmap_atlas.name
         color_output = multiply.outputs["Color"]
         if self.tie_directional_lightmap_atlas is None:
-            return color_output
+            return self._multiply_tie_lightmap_brightness(
+                material,
+                color_output,
+            )
         directional_texture = material.node_tree.nodes.new(
             "ShaderNodeTexImage"
         )
@@ -1216,13 +1344,66 @@ class _MaterialFactory:
         material["insomniac_directional_lightmap_image"] = (
             self.tie_directional_lightmap_atlas.name
         )
-        return self._multiply_directional_lightmap(
+        color_output = self._multiply_directional_lightmap(
             material,
             material.node_tree.nodes["Principled BSDF"],
             color_output,
             directional_texture.outputs["Color"],
             prefix="R3_TIE",
         )
+        return self._multiply_tie_lightmap_brightness(material, color_output)
+
+    def _multiply_tie_lightmap_brightness(
+        self,
+        material: bpy.types.Material,
+        color_output: bpy.types.NodeSocket,
+    ) -> bpy.types.NodeSocket:
+        if self.lightmap_reference is None:
+            return color_output
+        attribute = material.node_tree.nodes.new("ShaderNodeAttribute")
+        attribute.name = "R3_TIE_Lightmap_Brightness"
+        attribute.label = "Per-instance lightmap scale / level reference"
+        attribute.attribute_type = "OBJECT"
+        attribute.attribute_name = _LIGHTMAP_BRIGHTNESS_ATTRIBUTE
+        # An object without a lightmap has no brightness, which reads as 0.
+        # It keeps the color as it is.
+        missing = material.node_tree.nodes.new("ShaderNodeMath")
+        missing.name = "R3_TIE_Lightmap_Brightness_Missing"
+        missing.operation = "COMPARE"
+        missing.inputs[1].default_value = 0.0
+        missing.inputs[2].default_value = 0.0
+        brightness = material.node_tree.nodes.new("ShaderNodeMath")
+        brightness.name = "R3_TIE_Lightmap_Brightness_Or_One"
+        brightness.operation = "ADD"
+        links = material.node_tree.links
+        links.new(attribute.outputs["Fac"], missing.inputs[0])
+        links.new(attribute.outputs["Fac"], brightness.inputs[0])
+        links.new(missing.outputs["Value"], brightness.inputs[1])
+        return self._multiply_lightmap_brightness(
+            material,
+            color_output,
+            brightness.outputs["Value"],
+            prefix="R3_TIE",
+        )
+
+    @staticmethod
+    def _multiply_lightmap_brightness(
+        material: bpy.types.Material,
+        color_output: bpy.types.NodeSocket,
+        brightness: bpy.types.NodeSocket,
+        *,
+        prefix: str,
+    ) -> bpy.types.NodeSocket:
+        multiply = material.node_tree.nodes.new("ShaderNodeMixRGB")
+        multiply.name = f"{prefix}_Lightmap_Brightness_Multiply"
+        multiply.label = "R3 baked light x brightness"
+        multiply.blend_type = "MULTIPLY"
+        # A base color above 1 would add light with every bounce in Cycles.
+        multiply.use_clamp = True
+        multiply.inputs[0].default_value = 1.0
+        material.node_tree.links.new(color_output, multiply.inputs[1])
+        material.node_tree.links.new(brightness, multiply.inputs[2])
+        return multiply.outputs["Color"]
 
     def _multiply_directional_lightmap(
         self,
@@ -1387,6 +1568,10 @@ class _MaterialFactory:
             f"0x{instance.lightmap_zone_tuid:016X}"
         )
         obj["insomniac_lightmap_atlas"] = self.tie_lightmap_atlas.name
+        brightness = self.lightmap_brightness(instance.lightmap_scale)
+        if brightness is not None:
+            # 0 would read as a missing value; see the material.
+            obj[_LIGHTMAP_BRIGHTNESS_ATTRIBUTE] = max(brightness, 1e-4)
 
     @staticmethod
     def _disconnect_color_input(
@@ -4450,6 +4635,12 @@ def import_level(
     result = ImportResult(root=root, objects=1, warnings=warnings)
 
     zones = reader.read_zones()
+    if options.ties or options.terrain:
+        materials.prepare_lightmap_brightness(zones)
+        if materials.lightmap_reference is not None:
+            root["insomniac_lightmap_reference"] = (
+                materials.lightmap_reference
+            )
     if options.ties:
         materials.prepare_tie_lightmap_atlas(zones)
     if options.terrain:
@@ -4461,7 +4652,7 @@ def import_level(
             geometries: list[MeshGeometry] = []
             zone_materials: list[bpy.types.Material] = []
             material_variants: dict[
-                tuple[int, int | None, bool],
+                tuple[int, int | None, float | None, bool],
                 int,
             ] = {}
             use_material_variants = bool(zone.shader_tuids) and any(
@@ -4492,6 +4683,7 @@ def import_level(
                     variant_key = (
                         shader_index,
                         lightmap_index,
+                        terrain.lightmap_scale,
                         has_vertex_colors,
                     )
                     material_index = material_variants.get(variant_key)
@@ -4506,6 +4698,7 @@ def import_level(
                                 lightmap,
                                 directional_lightmap,
                                 vertex_colors=has_vertex_colors,
+                                lightmap_scale=terrain.lightmap_scale,
                             )
                         )
                 else:
@@ -6628,6 +6821,14 @@ def _create_gameplay_area(
 
 def _bone_name(index: int) -> str:
     return f"bone_{index:03d}"
+
+
+def _srgb_to_linear(values: np.ndarray) -> np.ndarray:
+    return np.where(
+        values <= 0.04045,
+        values / 12.92,
+        ((values + 0.055) / 1.055) ** 2.4,
+    )
 
 
 def _stable_color(value: int) -> tuple[float, float, float]:

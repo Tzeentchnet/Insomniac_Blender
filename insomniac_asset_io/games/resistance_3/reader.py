@@ -89,6 +89,10 @@ class Resistance3Reader(Resistance2Reader):
     vertex_light_scales_emission = True
     tie_secondary_uvs = True
     tie_instance_lightmaps = True
+    # The programs on the disc multiply the lightmap by this value.
+    tie_lightmap_scale_offset = 0x64
+    terrain_lightmap_scale_offset = 0x68
+    lightmap_scales_brightness = True
 
     def read_tie(self, tuid: int) -> TieAsset:
         asset = super().read_tie(tuid)
