@@ -175,13 +175,23 @@ Section `0x5001` contains `0x80`-byte Material V1 records:
 
 | Offset | Type | Meaning |
 |---:|---|---|
+| `0x00` | `vec4` | color factor |
 | `0x1C` | `u8` | specular, gloss, normal, and detail flags |
 | `0x1D` | `u8` | blend mode |
 | `0x20` | `u32[4]` | albedo, normal, packed, and detail texture pointers |
 | `0x30` | `vec4[5]` | raw material parameters |
+| `0x50` | `f32[3]` | parallax scale, parallax bias, and detail-map UV tiling |
 
 Texture references are byte offsets of `0x5300` records. The reader retains
 the complete four-byte material control word and all five parameter vectors.
+
+The vector at `0x00` matches R2's vector 0. On all 633 level20 materials its
+fourth value is `1`, 99% have all values within `[0,1]`, and 76% are white. The
+shell that R2 calls `craftmatic_ball_alpha` has the same texture and the same
+`0.039` gray in both games. The importer applies it to additive materials only.
+
+The values at `0x50` match TOD's. Tiling is `4` on 97% of the materials without a
+detail map and varies on the others.
 
 | Blend mode | Blender alpha mode |
 |---:|---|
@@ -191,9 +201,9 @@ the complete four-byte material control word and all five parameter vectors.
 | other | blended |
 
 Mode `2` covers scope and headlamp lenses, lantern panes, and the clear shells
-over character eyes. Many of these have a black albedo with full alpha, which
-adds nothing to the image except highlights. Blending would draw them as solid
-black.
+over character eyes. Many of these have a black albedo or a black color factor
+with full alpha, which adds nothing to the image except highlights. Blending
+would draw them as solid shapes.
 
 Mode `5` corresponds to TOD's soft-edged cutout, which that importer clips. RFoM
 also uses it for motion-blur discs and glass whose alpha is a gradient, so it

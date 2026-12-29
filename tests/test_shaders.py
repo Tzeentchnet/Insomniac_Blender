@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import struct
 import tempfile
@@ -14,6 +15,7 @@ from insomniac_asset_io.core.errors import (
     MissingResourceError,
 )
 from insomniac_asset_io.core.source import GameSource
+from insomniac_asset_io.games.ratchet_tod.reader import RatchetTodReader
 from insomniac_asset_io.games.resistance_2.formats import (
     DecodedTexture,
     ShaderInfo,
@@ -21,6 +23,7 @@ from insomniac_asset_io.games.resistance_2.formats import (
 )
 from insomniac_asset_io.games.resistance_2.reader import Resistance2Reader
 from insomniac_asset_io.games.resistance_3.reader import Resistance3Reader
+from insomniac_asset_io.games.resistance_fom.reader import ResistanceFomReader
 
 
 SHADER_TUID = 0x1234_5678_90AB_CDEF
@@ -98,6 +101,15 @@ class ShaderTests(unittest.TestCase):
             None,
             material_word=0x0006_0000,
         )
+        additive = ShaderInfo(
+            4,
+            None,
+            None,
+            None,
+            None,
+            material_word=0x0C02_0008,
+        )
+        foliage = replace(additive, alpha_mode_override="MASK")
         glowy_glass = ShaderInfo(
             0x3B7E_8841_9D2A_C85A,
             None,
@@ -110,9 +122,24 @@ class ShaderTests(unittest.TestCase):
         self.assertEqual(opaque.alpha_mode, "OPAQUE")
         self.assertEqual(mask.alpha_mode, "MASK")
         self.assertEqual(blend.alpha_mode, "BLEND")
+        self.assertEqual(additive.alpha_mode, "ADDITIVE")
+        self.assertEqual(foliage.alpha_mode, "MASK")
         self.assertEqual(glowy_glass.alpha_mode, "BLEND")
         self.assertTrue(glowy_glass.uses_implicit_albedo_alpha)
         self.assertFalse(opaque.uses_implicit_albedo_alpha)
+
+    def test_additive_lighting_follows_the_emission_mask(self):
+        # Only R2 and R3 color the emission mask with the albedo, so only
+        # they can light an additive surface without losing its glow.
+        for reader, lit in (
+            (Resistance2Reader, True),
+            (Resistance3Reader, True),
+            (RatchetTodReader, False),
+            (ResistanceFomReader, False),
+        ):
+            with self.subTest(reader=reader.game_id):
+                self.assertIs(reader.material_additive_uses_lighting, lit)
+                self.assertIs(reader.material_emission_uses_albedo, lit)
 
     def test_identifies_source_authored_default_pink_placeholder(self):
         placeholder = ShaderInfo(

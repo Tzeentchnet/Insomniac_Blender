@@ -555,13 +555,25 @@ Blend modes in the corpus are:
 | `0` | 2,711 | opaque; albedo alpha is ignored |
 | `4` | 190 | alpha mask at threshold `0.5` |
 | `1` | 254 | blended alpha |
-| `2` | 44 | blended alpha |
+| `2` | 44 | additive (`SRC_ALPHA, ONE`) |
 | `3` | 2 | blended alpha |
 | `5` | 25 | blended alpha |
 | `6` | 129 | blended alpha |
 
-This follows the public tool's rule that mode 0 is opaque, mode 4 is masked,
-and every other nonzero value is blended, with one verified R2 exception:
+Mode 2 is additive, as in TOD. The 39 mode 2 shaders of the seven cached
+levels are lenses, sights, energy shields, beams, console glows, light glows,
+and clear shells over eyes. Many are fully opaque in albedo alpha, so blending
+draws them as solid shapes: a white plate for the attack drone's shield and
+gray caps over the swarmer's eyes. Beam textures keep a solid color outside the
+glow and its shape in alpha, so alpha scales the added color.
+
+The importer passes the background through unchanged and adds the lit surface
+scaled by its alpha. Glass follows the scene and baked light, and glows get
+their light from the packed-blue emission mask. The result has not been
+compared with the running game.
+
+The other modes follow the public tool's rule that mode 0 is opaque, mode 4 is
+masked, and every other nonzero value is blended, with one verified R2 exception:
 shader `0x3B7E88419D2AC85A`,
 `legacy/ch_hex_glass_glowy_c_01/ch_hex_glass_glowy_c_01`, stores mode 0 but is
 authored as emissive glass. Its BC3 albedo alpha spans 121–255, with a mean
@@ -578,6 +590,11 @@ correlate with shields, energy, blood, metals, and character materials.
 Enhanced imports multiply albedo by vector 0 only when all components are
 finite and within `[0,1]`; otherwise they report the record and use neutral
 white.
+
+Additive (mode 2) materials apply vector 0 in standard imports too. It holds
+the color of the drone, brute, and gate shields and of several glows, whose
+albedo is white or gray, and it is black on lens and eye shells that show only
+highlights. All 64 mode 2 records of the cached R2 and R3 levels are valid.
 
 Other correlations are not strong enough to drive nodes:
 

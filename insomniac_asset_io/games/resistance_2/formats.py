@@ -6,6 +6,10 @@ from enum import Enum
 import numpy as np
 from numpy.typing import NDArray
 
+# Shared by TOD, RFoM, R2, and R3: glows, beams, energy shields, lenses, and
+# the clear shells over character eyes.
+BLEND_MODE_ADDITIVE = 2
+
 FloatArray = NDArray[np.float32]
 IntArray = NDArray[np.int32]
 UInt16Array = NDArray[np.uint16]
@@ -199,6 +203,8 @@ class ShaderInfo:
     emissive_strength: float = 1.0
     specular_power: float | None = None
     alpha_mode_override: str | None = None
+    # Color factor of formats that keep it outside material_values.
+    color_factor: tuple[float, float, float, float] | None = None
     emissive_enabled: bool = False
     use_emissive_texture: bool | None = None
     detail_sampler_address: int | None = None
@@ -298,6 +304,8 @@ class ShaderInfo:
         blend_mode = self.blend_mode or 0
         if blend_mode == 4:
             return "MASK"
+        if blend_mode == BLEND_MODE_ADDITIVE:
+            return "ADDITIVE"
         if blend_mode or self.uses_implicit_albedo_alpha:
             return "BLEND"
         return "OPAQUE"
@@ -311,6 +319,8 @@ class ShaderInfo:
 
     @property
     def base_color_factor(self) -> tuple[float, float, float, float]:
+        if self.color_factor is not None:
+            return self.color_factor
         if not self.material_values:
             return (1.0, 1.0, 1.0, 1.0)
         return self.material_values[0]

@@ -93,9 +93,6 @@ GAMEPLAY_AREA_STRIDE = 0x60
 
 YARD_TO_METERS = np.float32(0.9144)
 REGION_SCALE = np.float32(YARD_TO_METERS / 256.0)
-# Used by lenses, lantern panes, and the clear shells over character eyes.
-# Many have a black, fully opaque albedo, so only their highlights show.
-BLEND_MODE_ADDITIVE = 2
 MAX_GAMEPLAY_INSTANCES = 1_000_000
 MAX_VEGETATION_INSTANCES = 1_000_000
 MAX_VEGETATION_INDICES = 10_000_000
@@ -1001,11 +998,13 @@ class ResistanceFomReader(RatchetTodReader):
                 )
                 for vector_index in range(5)
             ),
-            alpha_mode_override=(
-                "ADDITIVE"
-                if (material_word >> 16) & 0xFF == BLEND_MODE_ADDITIVE
-                else None
+            color_factor=tuple(
+                self.main.f32(base + component_index * 4)
+                for component_index in range(4)
             ),
+            # +0x50 holds parallax scale, parallax bias, and detail tiling,
+            # as in TOD.
+            detail_uv_scale_index=(2, 2),
         )
         self._shader_cache[tuid] = shader
         return shader

@@ -217,12 +217,16 @@ detail UV scale from `0x58` rather than R2/R3's `0x68`. None of them is
 composited, because the TOD detail and parallax graphs are not verified.
 
 Additive materials replace the surface output with Transparent plus Emission
-(colour times alpha) and use Blended rendering. Bytes `7` and `8` do not
-occur; any other byte warns and imports opaque. It retains the complete flag/control word and all six vectors
+(colour times alpha) and use Blended rendering. They are drawn at full
+brightness because many glows have no packed map that marks them as emissive.
+Their colour is multiplied by the vector at `0x20`, which matches R2's vector 0.
+It is white on 61 of the 64 additive shaders of `cobalia` and
+`apogee_space_station`, and black or dark blue on the other three. Bytes `7` and
+`8` do not occur; any other byte warns and imports opaque. It retains the complete flag/control word and all six vectors
 as material metadata. Verified normal and flagged packed channels use the
 shared Blender material path. Bound detail images are imported as unconnected
 Non-Color nodes because their ToD composition is not yet proven; the raw
-vectors are not treated as a base-color factor.
+vectors are not treated as a base-color factor on other materials.
 
 Section `0x5200` contains `0x20`-byte texture records:
 

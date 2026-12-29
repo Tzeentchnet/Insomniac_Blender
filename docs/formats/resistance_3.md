@@ -604,7 +604,11 @@ Standard R3 Blender materials therefore:
   factor;
 - tile verified signed detail maps from vector 4 Z, mask them with packed
   alpha, apply R/G to the tangent normal, B to diffuse, and A to gloss;
-- keep Principled Metallic at zero.
+- keep Principled Metallic at zero;
+- draw blend mode 2 as additive, with the first-vector tint, as described in the
+  [Resistance 2 format notes](resistance_2.md). The 25 mode 2 shaders of the
+  eight cached levels are glass, shields, glows, waterfall and fire layers, and
+  weapon sights.
 
 The only normal-slot format outlier is `dark_cable/dark_cable`, which binds a
 BC1 diffuse `*_c` texture. It is reported and left disconnected. Packed green,

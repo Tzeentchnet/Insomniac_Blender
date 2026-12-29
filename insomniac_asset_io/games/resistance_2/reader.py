@@ -172,6 +172,9 @@ class Resistance2Reader:
     shader_material_program_tuid_offset: int | None = None
     material_surface_channels_by_default = True
     material_emission_uses_albedo = True
+    # Additive glows keep their light in the packed emission mask, and additive
+    # glass is lit like any other surface.
+    material_additive_uses_lighting = True
     material_emission_disabled_control_mask = 0
     material_luminance_alpha_shader_tuids: frozenset[int] = frozenset()
     animation_profile = AnimationProfile.RESISTANCE_2

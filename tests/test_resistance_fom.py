@@ -568,6 +568,22 @@ class ResistanceFomReaderTests(unittest.TestCase):
                     self.assertEqual(shader.blend_mode, mode)
                     self.assertEqual(shader.alpha_mode, expected)
 
+    def test_reads_color_factor_and_detail_tiling(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_fixture(root)
+            main_path = root / "ps3levelmain.dat"
+            main = bytearray(main_path.read_bytes())
+            struct.pack_into(">4f", main, 0x380, 0.0, 0.25, 0.5, 1.0)
+            struct.pack_into(">3f", main, 0x380 + 0x50, 0.05, -0.025, 6.0)
+            main_path.write_bytes(main)
+            with GameSource.open(root) as source:
+                shader = ResistanceFomReader(source).read_shader(1)
+
+        self.assertEqual(shader.base_color_factor, (0.0, 0.25, 0.5, 1.0))
+        self.assertEqual(shader.detail_uv_scale, 6.0)
+        self.assertEqual(len(shader.material_values), 5)
+
     def test_rejects_malformed_secondary_gameplay_groups(self) -> None:
         cases = (
             (0x520, ">H", 2, "invalid range"),

@@ -139,9 +139,9 @@ Corrections to the review below, from our `BCUS98127` and `BCUS98107` discs:
   Additive (`2`) shaders on the cached levels, and RFoM level20 has 8. RFoM
   now maps `2` to ADDITIVE after a review of the parts that use it, and keeps
   SoftEdge (`5`) blended because some of its materials need an alpha gradient.
-  R2 and R3 still map `4` to MASK and every other non-zero byte to BLEND.
-  Review a few Additive and SoftEdge materials in each before sharing the
-  table.
+  R2 and R3 now map `2` to ADDITIVE as well, after the same review. They map `4`
+  to MASK and every other non-zero byte to BLEND. Review a few SoftEdge
+  materials in each before sharing the table.
 
 ## Licensing and attribution
 

@@ -393,7 +393,11 @@ The default material mode supports diffuse textures, reconstructs BC3 and RG8
 tangent-space normals, and uses verified channels from R2's packed third map:
 red gloss becomes roughness and nonzero blue masks the corresponding diffuse
 color into emission. The default-off **Enhanced source materials** preference
-additionally applies safe source color factors. Source alpha modes are handled
+additionally applies safe source color factors. Additive materials (blend mode
+2), such as shields, lenses, and glows, always apply theirs. An additive glow
+without a packed map is lit by the scene, so it is dark in an unlit scene. Cycles
+draws black patches where a view ray crosses more transparent layers than the
+scene's transparent bounce limit. Source alpha modes are handled
 in both paths. The preference affects future imports only and does not change
 the scene render engine.
 

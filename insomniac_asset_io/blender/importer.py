@@ -64,6 +64,7 @@ from .fingerprint import importer_fingerprint
 LOGGER = logging.getLogger(__name__)
 
 _MATERIAL_BUILD_KEY = "insomniac_material_build"
+_ADDITIVE_SCALE_PREFIX = "Additive_Scale_"
 _IMAGE_HAS_ALPHA_KEY = "insomniac_has_alpha"
 _LINEAR_INTERPOLATION = (
     bpy.types.Keyframe.bl_rna.properties["interpolation"]
@@ -235,6 +236,9 @@ class _MaterialFactory:
         )
         self.base_color_factor_supported = bool(
             getattr(reader, "material_base_color_factor_supported", True)
+        )
+        self.additive_uses_lighting = bool(
+            getattr(reader, "material_additive_uses_lighting", False)
         )
         self.use_base_color_factor = self.base_color_factor_supported and (
             cycles_materials
@@ -1351,7 +1355,15 @@ class _MaterialFactory:
         prefix: str,
         node_label: str,
     ) -> None:
-        alpha_socket = principled.inputs["Alpha"]
+        # A lit additive material keeps its alpha on the scale node.
+        alpha_socket = next(
+            (
+                node.inputs[0]
+                for node in material.node_tree.nodes
+                if node.name.startswith(_ADDITIVE_SCALE_PREFIX)
+            ),
+            principled.inputs["Alpha"],
+        )
         if not alpha_socket.is_linked:
             return
         alpha_link = alpha_socket.links[0]
@@ -1523,27 +1535,39 @@ class _MaterialFactory:
         principled: bpy.types.Node,
         shader: ShaderInfo,
     ) -> None:
+        supported = (
+            self.base_color_factor_supported
+            or shader.alpha_mode == "ADDITIVE"
+        )
         factor = (
             self._base_color_factor(shader)
-            if self.base_color_factor_supported
+            if supported
             else (1.0, 1.0, 1.0, 1.0)
         )
         material["insomniac_base_color_factor"] = list(factor)
-        valid = (
-            self.base_color_factor_supported
-            and self._has_base_color_factor(shader)
-        )
+        valid = supported and self._has_base_color_factor(shader)
         material["insomniac_base_color_factor_valid"] = valid
-        if self.use_base_color_factor and not valid:
+        if not self._tints_base_color(shader):
+            return
+        if not valid:
             self._warn(
                 f"Shader 0x{shader.tuid:016X} has an unsupported, "
-                "non-finite, or out-of-range base color factor; the enhanced "
+                "non-finite, or out-of-range base color factor; the "
                 "material uses neutral white"
             )
-        if not self.use_base_color_factor:
-            return
-        material.diffuse_color = factor
+        if self.use_base_color_factor:
+            material.diffuse_color = factor
         principled.inputs["Base Color"].default_value = factor
+
+    def _tints_base_color(self, shader: ShaderInfo) -> bool:
+        """Return whether the color factor multiplies the albedo.
+
+        Additive surfaces need it in every mode. Their albedo is often plain
+        white with the color, or black for a highlight-only lens, held in the
+        factor alone.
+        """
+
+        return self.use_base_color_factor or shader.alpha_mode == "ADDITIVE"
 
     @staticmethod
     def _base_color_factor(
@@ -1591,7 +1615,7 @@ class _MaterialFactory:
         node.image = image
         color_output = node.outputs["Color"]
         factor = self._base_color_factor(shader)
-        if self.use_base_color_factor and factor[:3] != (1.0, 1.0, 1.0):
+        if self._tints_base_color(shader) and factor[:3] != (1.0, 1.0, 1.0):
             tint = material.node_tree.nodes.new("ShaderNodeVectorMath")
             tint.name = f"Base_Color_Tint_{shader.tuid:016X}"
             tint.label = (
@@ -1682,10 +1706,10 @@ class _MaterialFactory:
         principled: bpy.types.Node,
         shader: ShaderInfo,
     ) -> None:
-        """Route an additive (SRC_ALPHA, ONE) shader to an emissive add.
+        """Route an additive (SRC_ALPHA, ONE) shader to an additive output.
 
-        The surface becomes fully transmissive plus emission of the authored
-        colour scaled by its alpha, which matches the hardware blend.
+        The background passes through unchanged and the surface color, scaled
+        by its alpha, is added to it, which matches the hardware blend.
         """
 
         tree = material.node_tree
@@ -1699,10 +1723,68 @@ class _MaterialFactory:
         )
         if output is None:
             return
-        label = _reader_game_label(self.reader)
+        source = (
+            self._lit_additive_source(tree, principled, shader)
+            if self.additive_uses_lighting
+            else self._full_bright_additive_source(tree, principled, shader)
+        )
+        transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
+        transparent.name = f"Additive_Transparent_{shader.tuid:016X}"
+        add = tree.nodes.new("ShaderNodeAddShader")
+        add.name = f"Additive_Blend_{shader.tuid:016X}"
+        add.label = (
+            f"{_reader_game_label(self.reader)} additive blend "
+            "(SRC_ALPHA, ONE)"
+        )
+        tree.links.new(transparent.outputs["BSDF"], add.inputs[0])
+        tree.links.new(source, add.inputs[1])
+        tree.links.new(add.outputs["Shader"], output.inputs["Surface"])
+        material.surface_render_method = "BLENDED"
+        material["insomniac_blend_equation"] = "SRC_ALPHA_ONE"
+        material["insomniac_additive_source"] = (
+            "LIT_SURFACE" if self.additive_uses_lighting else "FULL_BRIGHT"
+        )
+
+    def _lit_additive_source(
+        self,
+        tree: bpy.types.NodeTree,
+        principled: bpy.types.Node,
+        shader: ShaderInfo,
+    ) -> bpy.types.NodeSocket:
+        """Scale the complete lit surface, highlights included, by its alpha.
+
+        Principled alpha would also let the background through, so the alpha
+        moves to a mix with nothing.
+        """
+
+        scale = tree.nodes.new("ShaderNodeMixShader")
+        scale.name = f"{_ADDITIVE_SCALE_PREFIX}{shader.tuid:016X}"
+        scale.label = (
+            f"{_reader_game_label(self.reader)} lit additive color x alpha"
+        )
+        alpha_input = principled.inputs["Alpha"]
+        if alpha_input.is_linked:
+            alpha_link = alpha_input.links[0]
+            alpha_output = alpha_link.from_socket
+            tree.links.remove(alpha_link)
+            tree.links.new(alpha_output, scale.inputs[0])
+        else:
+            scale.inputs[0].default_value = alpha_input.default_value
+        alpha_input.default_value = 1.0
+        tree.links.new(principled.outputs["BSDF"], scale.inputs[2])
+        return scale.outputs["Shader"]
+
+    def _full_bright_additive_source(
+        self,
+        tree: bpy.types.NodeTree,
+        principled: bpy.types.Node,
+        shader: ShaderInfo,
+    ) -> bpy.types.NodeSocket:
         emission = tree.nodes.new("ShaderNodeEmission")
         emission.name = f"Additive_Emission_{shader.tuid:016X}"
-        emission.label = f"{label} additive colour x alpha"
+        emission.label = (
+            f"{_reader_game_label(self.reader)} additive color x alpha"
+        )
         color_input = principled.inputs["Base Color"]
         if color_input.is_linked:
             tree.links.new(
@@ -1723,16 +1805,7 @@ class _MaterialFactory:
             emission.inputs["Strength"].default_value = (
                 alpha_input.default_value
             )
-        transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
-        transparent.name = f"Additive_Transparent_{shader.tuid:016X}"
-        add = tree.nodes.new("ShaderNodeAddShader")
-        add.name = f"Additive_Blend_{shader.tuid:016X}"
-        add.label = f"{label} additive blend (SRC_ALPHA, ONE)"
-        tree.links.new(transparent.outputs["BSDF"], add.inputs[0])
-        tree.links.new(emission.outputs["Emission"], add.inputs[1])
-        tree.links.new(add.outputs["Shader"], output.inputs["Surface"])
-        material.surface_render_method = "BLENDED"
-        material["insomniac_blend_equation"] = "SRC_ALPHA_ONE"
+        return emission.outputs["Emission"]
 
     def _uses_luminance_alpha(self, shader: ShaderInfo) -> bool:
         shader_tuids = getattr(

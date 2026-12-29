@@ -101,6 +101,10 @@ if bpy is not None:
                 game_id == "RESISTANCE_BURNING_SKIES"
             )
             self.material_emission_uses_albedo = True
+            self.material_additive_uses_lighting = game_id in {
+                "RESISTANCE_2",
+                "RESISTANCE_3",
+            }
             self.material_emission_disabled_control_mask = (
                 0x08 if game_id == "RESISTANCE_3" else 0
             )
@@ -292,6 +296,174 @@ class BlenderMaterialTests(unittest.TestCase):
                 "Additive_Blend_000000000000002A",
                 reopened.node_tree.nodes,
             )
+
+    @staticmethod
+    def _additive_shader(
+        texture_id: int,
+        *,
+        packed_id: int | None = None,
+        factor: tuple[float, float, float, float] = (0.0, 0.25, 0.5, 1.0),
+        material_word: int = 0x0002_0000,
+    ) -> tuple[ShaderInfo, dict[int, DecodedTexture]]:
+        textures = {
+            key: DecodedTexture(
+                TextureInfo(
+                    id=key,
+                    tuid=key,
+                    format_code=0x88,
+                    mip_count=1,
+                    width=2,
+                    height=2,
+                    offset=0,
+                    length=0,
+                ),
+                np.full((2, 2, 4), 255, dtype=np.uint8),
+            )
+            for key in (texture_id, packed_id)
+            if key is not None
+        }
+        return (
+            ShaderInfo(
+                tuid=0x2B,
+                albedo_texture_id=texture_id,
+                normal_texture_id=None,
+                specular_texture_id=packed_id,
+                detail_texture_id=None,
+                material_word=material_word,
+                material_values=(factor,),
+            ),
+            textures,
+        )
+
+    def test_r2_r3_additive_shader_adds_the_lit_surface(self) -> None:
+        for game_id in ("RESISTANCE_2", "RESISTANCE_3"):
+            with self.subTest(game=game_id):
+                shader, textures = self._additive_shader(
+                    0x720,
+                    packed_id=0x721,
+                )
+                warnings: list[str] = []
+                material = _MaterialFactory(
+                    _MaterialReader(game_id, shader, textures),
+                    True,
+                    warnings,
+                ).material(shader.tuid)
+                nodes = material.node_tree.nodes
+                principled = nodes["Principled BSDF"]
+                scale = nodes["Additive_Scale_000000000000002B"]
+                add = nodes["Additive_Blend_000000000000002B"]
+                transparent = nodes["Additive_Transparent_000000000000002B"]
+                output = next(
+                    node for node in nodes if node.type == "OUTPUT_MATERIAL"
+                )
+
+                self.assertEqual(warnings, [])
+                self.assertEqual(material["insomniac_alpha_mode"], "ADDITIVE")
+                self.assertEqual(material.surface_render_method, "BLENDED")
+                self.assertEqual(
+                    material["insomniac_additive_source"],
+                    "LIT_SURFACE",
+                )
+                self.assertTrue(
+                    self._has_link(material, add, output, "Surface")
+                )
+                self.assertTrue(self._has_link(material, transparent, add, 0))
+                self.assertTrue(self._has_link(material, scale, add, 1))
+                self.assertTrue(self._has_link(material, principled, scale, 2))
+                self.assertFalse(scale.inputs[1].is_linked)
+                self.assertTrue(
+                    self._has_link(
+                        material,
+                        nodes["Diffuse_00000720"],
+                        scale,
+                        0,
+                        from_socket="Alpha",
+                    )
+                )
+                # Alpha must scale the light once and never hide the
+                # background.
+                self.assertFalse(principled.inputs["Alpha"].is_linked)
+                self.assertEqual(principled.inputs["Alpha"].default_value, 1.0)
+                self.assertTrue(principled.inputs["Emission Color"].is_linked)
+                self.assertNotIn(
+                    "Additive_Emission_000000000000002B",
+                    nodes,
+                )
+
+    def test_additive_color_factor_applies_in_the_standard_mode(self) -> None:
+        # A white shield texture gets its color from the factor alone.
+        for game_id, target in (
+            ("RESISTANCE_2", "Principled BSDF"),
+            ("RATCHET_TOD", "Additive_Emission_000000000000002B"),
+        ):
+            for material_word, tinted in (
+                (0x0002_0000, True),
+                (0x0006_0000, False),
+                (0x0000_0000, False),
+            ):
+                with self.subTest(game=game_id, word=material_word):
+                    shader, textures = self._additive_shader(
+                        0x730,
+                        material_word=material_word,
+                    )
+                    material = _MaterialFactory(
+                        _MaterialReader(game_id, shader, textures),
+                        True,
+                        [],
+                    ).material(shader.tuid)
+                    nodes = material.node_tree.nodes
+                    tint = nodes.get("Base_Color_Tint_000000000000002B")
+
+                    self.assertEqual(tint is not None, tinted)
+                    if tint is None:
+                        continue
+                    self.assertEqual(
+                        tuple(tint.inputs[1].default_value),
+                        (0.0, 0.25, 0.5),
+                    )
+                    color = (
+                        "Base Color" if target == "Principled BSDF" else "Color"
+                    )
+                    self.assertTrue(
+                        self._has_link(material, tint, nodes[target], color)
+                    )
+                    self.assertTrue(
+                        material["insomniac_base_color_factor_valid"]
+                    )
+                    # The solid viewport color stays a per-material color.
+                    self.assertNotEqual(
+                        tuple(material.diffuse_color)[:3],
+                        (0.0, 0.25, 0.5),
+                    )
+
+    def test_additive_variant_keeps_vertex_light_and_alpha(self) -> None:
+        shader, textures = self._additive_shader(0x740)
+        factory = _MaterialFactory(
+            _MaterialReader("RESISTANCE_3", shader, textures),
+            True,
+            [],
+        )
+        material = factory.vertex_lit_material(shader.tuid, variant_kind="TIE")
+        nodes = material.node_tree.nodes
+        principled = nodes["Principled BSDF"]
+
+        self.assertTrue(
+            self._has_link(
+                material,
+                nodes["R3_TIE_Vertex_Color_Multiply"],
+                principled,
+                "Base Color",
+            )
+        )
+        self.assertTrue(
+            self._has_link(
+                material,
+                nodes["R3_TIE_Vertex_Alpha_Multiply"],
+                nodes["Additive_Scale_000000000000002B"],
+                0,
+            )
+        )
+        self.assertFalse(principled.inputs["Alpha"].is_linked)
 
     def test_color_textures_keep_rgb_independent_from_alpha(self) -> None:
         image = bpy.data.images.new(

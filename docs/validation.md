@@ -208,7 +208,9 @@ optional malformed files; and the rendering-mode table, including ADDITIVE.
 seven gameplay families, rejection of duplicate or gapped local indices, and
 the single-group rule. `test_blender_materials.py` builds a TOD additive
 material, verifies its Transparent plus Emission output and Blended render
-method, then saves and reopens it. `test_blender_optional_geometry.py`
+method, then saves and reopens it. It also checks that R2 and R3 additive
+materials add the lit surface scaled by its alpha, that the color factor applies
+to additive materials only, and that Tie variants keep vertex light and alpha. `test_blender_optional_geometry.py`
 verifies that instance GUIDs and mesh source names persist after save and
 reopen.
 
