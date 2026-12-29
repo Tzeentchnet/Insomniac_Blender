@@ -41,7 +41,7 @@ Source paths name files in the ReLunacy repository. Paths under `Loading/`,
 | 13 | Corroborated | Our TOD reader already reads the bangle count at `+0x18` and the table at `+0x28`; no change needed. |
 | 5 | Done for TOD | All seven families on all 20 levels. The Clue and area layouts were corrected, and the volume half-extent settled at 1.0 (see below). |
 | 8 | Done for TOD and RFoM | Fog and bloom (TOD) and the ambient and two directional lights (both). Light volumes are not decoded. |
-| 6 | Done for TOD | Baked colour on Ties and UFrags. The light-direction pool, the light scales, and RFoM (`0x5500`) remain. |
+| 6 | Done for TOD and RFoM | TOD: baked colour on Ties and UFrags; the light-direction pool and the light scales remain. RFoM: light vectors, colours, and scales of terrain and Ties. |
 | 7 | Done for TOD and RFoM | Decoded to equirectangular World images; the HDR exponent scale is unknown. |
 | 9 | Done for TOD | All three owner families; frame rate and rotation sign as ReLunacy read them. |
 | 10 | Done for TOD | Shell meshes; clouds, spin, and dome gradient are kept as metadata. RFoM uses `0x10` shell records and is not decoded. |
@@ -195,7 +195,7 @@ Corrections to the review below, from our `BCUS98127` and `BCUS98107` discs:
 | 3 | Gameplay class names (kVTGenEnums) | TOD, RFoM | **Done** for Mobys and RFoM markers | Low–Med | High |
 | 4 | Complete rendering-mode table | TOD (old engine) | **Done** for TOD; other games use the generic mapping | Low | High |
 | 5 | Gameplay context: volumes, paths, Clues, controllers, areas, pods, scents | TOD | **Done** | Medium | High |
-| 6 | Old-engine baked lightmaps and lightmap UVs | TOD, RFoM | **Done** for TOD colour; RFoM remains | Med–High | High |
+| 6 | Old-engine baked lightmaps and lightmap UVs | TOD, RFoM | **Done** for TOD colour and RFoM | Med–High | High |
 | 7 | Environment cubemaps | TOD, RFoM | **Done**; HDR scale unknown | Medium | Medium |
 | 8 | Level fog, bloom, and lighting environment | TOD, RFoM | **Done**, except light volumes | Low–Med | Medium |
 | 9 | UV scroll/rotate animation (`0x5C00`) | TOD?, new engine | **Done** for TOD | Medium | Medium |
@@ -209,7 +209,7 @@ Corrections to the review below, from our `BCUS98127` and `BCUS98107` discs:
 
 The original recommended order was 14, 1, 2, 4, 3, 5, 8, 6, 7, 9, 10.
 Items 1–14 are finished. Items 15 and 16 need game builds we do not
-have. Follow-ups: RFoM lightmaps (`0x5500`) and sky (`0x10` shell records),
+have. Follow-ups: the RFoM sky (`0x10` shell records),
 the TOD light-direction pool, item 4 for RFoM/R2/R3, and item 3 for R2/R3. Item 4 can also be extended to RFoM, R2, and R3 after a visual
 review, and item 3 to R2/R3 once their class number is located. Item 6
 needs the most new data.
@@ -407,8 +407,11 @@ pointers are absolute offsets in `gameplay.dat`.
 - The Tie lightmap-UV stream starts at the end of the vertex block computed
   from the meshes, `vertex start + max((index + count) * 0x14)`, not at the
   header's `+0x18` value, which overruns on 1,074 Metropolis meshes.
-- The light scales are kept as metadata only. The direction pool and RFoM
-  (`0x5500`) are not decoded yet.
+- The light scales are kept as metadata only. The direction pool is not decoded
+  yet.
+
+RFoM is done too, with its light scales. See
+[Baked light](formats/resistance_fom.md#baked-light).
 
 ReLunacy sources: `Loading/Vertices/TieLightmapUV.cs`,
 `Loading/Meshes/OldTiePrimitiveSemantics.cs`,

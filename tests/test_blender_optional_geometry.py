@@ -21,7 +21,7 @@ except ModuleNotFoundError:
 
 
 if bpy is not None:
-    from mathutils import Vector
+    from mathutils import Matrix, Vector
     from insomniac_asset_io.blender.importer import (
         AssetImportOptions,
         LevelImportOptions,
@@ -41,7 +41,7 @@ if bpy is not None:
     from insomniac_asset_io.core.collision import (
         CollisionMesh as LevelCollisionMesh,
     )
-    from insomniac_asset_io.core.errors import FormatError
+    from insomniac_asset_io.core.errors import FormatError, InsomniacError
     from insomniac_asset_io.games.old_engine_cubemaps import (
         EnvironmentCubemap,
     )
@@ -690,6 +690,252 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
             self.assertAlmostEqual(material[name], brightness, places=5)
         self.assertAlmostEqual(tie[name], 1.0, places=5)
         self.assertEqual(tie["insomniac_lightmap_scale"], 0.5)
+
+    def test_rfom_baked_light_shows_as_the_game_applies_it(self) -> None:
+        reader = self._baked_light_reader()
+
+        result = import_level(
+            bpy.context,
+            reader,
+            LevelImportOptions(vegetation=False, gameplay=False),
+            source_path="fixture",
+        )
+
+        self.assertEqual(reader.warnings, [])
+        self.assertEqual(result.warnings, [])
+        # The brightest lightmap has the most texels: 204/255 x 1.5.
+        reference = result.root["insomniac_lightmap_reference"]
+        self.assertAlmostEqual(reference, 1.2, places=5)
+        level = result.root.users_collection[0]
+        terrain = level.children["Terrain"].objects[0]
+        lit, unlit = sorted(
+            level.children["Static Props"].objects,
+            key=lambda obj: obj.name,
+        )
+        self.assertIs(lit.data, unlit.data)
+        self.assertIn("insomniac_lightmap_uv_scale", lit)
+        self.assertNotIn("insomniac_lightmap_uv_scale", unlit)
+
+        # Both textures store Y with an inverted sign: 64 stands for 0.498.
+        normal = np.asarray((0.6, 0.498, 0.626))
+        lit_part = normal @ (0.6, 0.498, 0.8)
+        flat_part = normal[2]
+        ramp = np.linspace(0.0, 1.0, 17)[:-1] + 1.0 / 32.0
+        albedo = 128.0 / 255.0
+        red = np.asarray((1.0, 0.5, 0.25))
+        cases = (
+            # Rendered object, X position, and expected light at each column.
+            (terrain, 0.0, 1.5 * lit_part * red * np.ones((16, 1))),
+            (terrain, 1.0, np.outer(0.2 + 0.8 * ramp, (1.0, 1.0, 1.0))),
+            (lit, 0.0, 0.6 * lit_part * red * np.ones((16, 1))),
+            (lit, 1.0, np.outer(0.2 + 0.8 * ramp, (1.0, 1.0, 1.0))),
+            # Without a lightmap, the first part has vertex light as well.
+            # It keeps the normal map: the vector points straight up.
+            (unlit, 0.0, np.full((16, 3), 0.4 * flat_part)),
+            (unlit, 1.0, np.full((16, 3), 0.1)),
+        )
+        for obj, left, light in cases:
+            with self.subTest(obj=obj.name, left=left):
+                pixels = self._render_base_color(obj, left)
+                np.testing.assert_allclose(
+                    pixels,
+                    np.broadcast_to(
+                        np.clip(albedo * light / reference, 0.0, 1.0),
+                        pixels.shape,
+                    ),
+                    atol=0.006,
+                )
+
+    def test_rfom_level_reports_unreadable_tie_light(self) -> None:
+        reader = self._baked_light_reader()
+
+        def fail(_instance):
+            raise InsomniacError("no light")
+
+        reader.read_tie_instance_light = fail
+        result = import_level(
+            bpy.context,
+            reader,
+            LevelImportOptions(vegetation=False, gameplay=False),
+            source_path="fixture",
+        )
+
+        self.assertEqual(
+            result.warnings,
+            ["Baked light of 2 Tie placements skipped: no light"],
+        )
+        tie = result.root.users_collection[0].children["Static Props"].objects[0]
+        # The lightmap alone would show a wrong brightness.
+        self.assertNotIn("insomniac_lightmap_uv_scale", tie)
+        self.assertNotIn("LightTileUV", tie.data.uv_layers)
+        for material in tie.data.materials:
+            self.assertNotIn("insomniac_baked_light", material)
+
+    @staticmethod
+    def _baked_light_reader() -> _LevelReader:
+        """Return a level with two terrain quads and a Tie of two quads.
+
+        The first quad of each has a lightmap, except in the Tie's second
+        placement.
+        """
+
+        def texture(index: int, rgba: tuple[int, ...], size: int = 4):
+            info = TextureInfo(index, index, 0x88, 1, size, size, 0, 0)
+            return DecodedTexture(
+                info,
+                np.full((size, size, 4), rgba, dtype=np.uint8),
+            )
+
+        def quad(left: float) -> dict[str, np.ndarray]:
+            corners = np.asarray(
+                ((0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)),
+                dtype=np.float32,
+            )
+            return {
+                "positions": corners + np.asarray((left, 0, 0), np.float32),
+                "uvs": corners[:, :2],
+                "indices": np.asarray((0, 1, 2, 2, 1, 3), dtype=np.int32),
+            }
+
+        # Light in the vertex order of the quad: a ramp from left to right.
+        ramp = np.asarray((0.2, 1.0, 0.2, 1.0), dtype=np.float32)
+        ramp = np.repeat(ramp[:, np.newaxis], 3, axis=1)
+        red = np.asarray((1.0, 0.5, 0.25), dtype=np.float32)
+        flat = np.ones((4, 3), dtype=np.float32)
+
+        textures = {
+            1: texture(1, (128, 128, 128, 255)),
+            # A normal map has X in alpha and Y in green.
+            2: texture(2, (0, 64, 0, 204)),
+        }
+        lightmaps = {
+            0: texture(0, (204, 64, 204, 255), 16),
+            1: texture(1, (204, 64, 204, 255)),
+        }
+        reader = _LevelReader()
+        reader.terrain_lightmaps = True
+        reader.tie_instance_lightmaps = True
+        reader.tie_instance_vertex_light = True
+        reader.tie_lightmap_atlas_downsample = 1
+        reader.lightmap_scales_brightness = True
+        reader.directional_lightmap_model = "TANGENT_VECTOR"
+        reader.material_surface_channels_by_default = True
+        reader.read_shader = lambda tuid: ShaderInfo(
+            tuid,
+            1,
+            2,
+            None,
+            None,
+            material_word=0,
+        )
+        reader.read_texture = lambda index, **_options: textures[index]
+        reader.zone_lightmap_infos = lambda _zone: {
+            index: value.info for index, value in lightmaps.items()
+        }
+        reader.read_zone_lightmap = lambda _zone, index: lightmaps[index]
+        reader.read_tie = lambda tuid: TieAsset(
+            tuid=tuid,
+            meshes=[
+                MeshGeometry(
+                    shader_index=0,
+                    # Far outside the map: the game clamps to its edge.
+                    secondary_uvs=np.full((4, 2), 30.0, dtype=np.float32),
+                    **quad(0.0),
+                ),
+                MeshGeometry(shader_index=0, **quad(1.0)),
+            ],
+            shader_tuids=(0x51,),
+        )
+        lights = {
+            30: [red * 0.6 * flat, ramp],
+            31: [flat * 0.4, flat * 0.1],
+        }
+        reader.read_tie_instance_light = (
+            lambda instance: lights[instance.instance_tuid]
+        )
+        zone = reader.zones[0]
+        zone.shader_tuids = (0x51,)
+        zone.directional_lightmaps = {0: lightmaps[0]}
+        zone.terrain_meshes = [
+            TerrainMesh(
+                tuid=0,
+                shader_index=0,
+                secondary_uvs=np.zeros((4, 2), dtype=np.float32),
+                lightmap_index=0,
+                lightmap_scale=1.5,
+                light_colors=red * 1.5 * flat,
+                **quad(0.0),
+            ),
+            TerrainMesh(
+                tuid=1,
+                shader_index=0,
+                light_colors=ramp,
+                **quad(1.0),
+            ),
+        ]
+        zone.tie_instances = [
+            PlacedInstance(
+                asset_tuid=3,
+                instance_tuid=index,
+                name=f"Tie_{index}",
+                matrix=np.eye(4, dtype=np.float32),
+                lightmap_index=lightmap,
+                lightmap_zone_tuid=None if lightmap is None else 0,
+                lightmap_scale=None if lightmap is None else 0.6,
+            )
+            for index, lightmap in ((30, 1), (31, None))
+        ]
+        return reader
+
+    def _render_base_color(self, obj, left: float) -> np.ndarray:
+        """Render the base color of a quad, encoded as the game stores it."""
+
+        for material in obj.data.materials:
+            nodes = material.node_tree.nodes
+            emission = nodes.get("Test_Emission")
+            if emission is None:
+                emission = nodes.new("ShaderNodeEmission")
+                emission.name = "Test_Emission"
+                color = nodes["Principled BSDF"].inputs["Base Color"]
+                links = material.node_tree.links
+                links.new(
+                    color.links[0].from_socket,
+                    emission.inputs["Color"],
+                )
+                links.new(
+                    emission.outputs["Emission"],
+                    nodes["Material Output"].inputs["Surface"],
+                )
+        scene = bpy.data.scenes.new("Base_Color")
+        view = obj.copy()
+        view.parent = None
+        view.matrix_world = Matrix.Identity(4)
+        scene.collection.objects.link(view)
+        data = bpy.data.cameras.new("Camera")
+        data.type = "ORTHO"
+        data.ortho_scale = 1.0
+        camera = bpy.data.objects.new("Camera", data)
+        camera.location = (left + 0.5, 0.5, 5.0)
+        scene.collection.objects.link(camera)
+        scene.camera = camera
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 1
+        scene.cycles.use_denoising = False
+        scene.cycles.pixel_filter_type = "BOX"
+        scene.cycles.filter_width = 0.01
+        scene.render.resolution_x = scene.render.resolution_y = 16
+        scene.view_settings.view_transform = "Standard"
+        scene.render.image_settings.file_format = "PNG"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "color.png")
+            scene.render.filepath = path
+            bpy.ops.render.render(write_still=True, scene=scene.name)
+            image = bpy.data.images.load(path)
+            pixels = np.array(image.pixels[:]).reshape(16, 16, 4)[..., :3]
+            bpy.data.images.remove(image)
+        bpy.data.scenes.remove(scene)
+        return pixels
 
     def test_faded_terrain_does_not_split_on_unused_lightmaps(self) -> None:
         def terrain(lightmap_index: int, coverage: float | None):

@@ -225,13 +225,19 @@ of terrain and Ties, and that Ties without a lightmap and other games are unchan
 `test_ratchet_tod.py` checks that TOD Ties and UFrags import
 the vertex light for every material, and the coverage for blended ones only.
 `test_resistance_fom.py` checks the same for RFoM Ties and terrain regions, where cutouts
-use the coverage too. The Metropolis test in `test_real_tod.py` checks the black meshes
+use the coverage too. It also checks RFoM's baked light: the lightmap channels and both
+pixel locations, light colors and words, terrain with and without a lightmap, the light
+streams of both kinds of Tie placement, and malformed records. `test_light_tiles.py` checks
+that the tiles for Ties hold the light of every vertex. The Metropolis test in `test_real_tod.py` checks the black meshes
 of the `fade_b` Tie. The level20 test in `test_real_resistance_fom.py` counts the painted
-and faded terrain regions and checks a soot overlay.
+and faded terrain regions and checks a soot overlay. Another level20 test decodes the light
+of all placements and checks that terrain regions with different lightmaps only agree at
+their seams when the scales are applied.
 `test_blender_optional_geometry.py` verifies that instance GUIDs and mesh source
 names persist after save and reopen, that R2's unused lightmap indices do not split
 terrain materials, that Tie material variants are chosen per mesh, and that R3 lightmap
-scales reach the terrain and Ties of a level.
+scales reach the terrain and Ties of a level. For RFoM it imports a small level, renders the
+base color in Cycles, and compares the pixels with the game's formula.
 
 The ISO-gated regressions sweep every level:
 
@@ -349,7 +355,8 @@ markers, 65 Moby groups, and 93 named areas, plus the
 13,291-instance/2,491-mesh collision scene. Each source-specific test is
 skipped when its environment variable is absent.
 
-Validate RFoM imports with Blender 5.2:
+Validate RFoM imports with Blender 5.2. The level import also checks that every Tie
+placement has its baked light:
 
 ```powershell
 & "D:\Blender Foundation\Blender 5.2\blender.exe" --background `
@@ -790,6 +797,9 @@ The current implementation was validated in Blender 5.2.2 LTS with:
 - a saved and reopened RFoM gameplay review with 13,994 objects, 325 mesh
   datablocks, exact counts for all seven gameplay groups, preserved
   contextual metadata, and no import warnings;
+- the baked light of RFoM levels 20, 40, and 60: 12,485 Tie placements, 8,633 of them
+  with a lightmap, without import warnings. The levels, imports of the version before it,
+  and comparison renders are in `E:\Tests\Insomniac_Blender_20261229_rfom_lightmaps`;
 - Tools of Destruction USA v02.00 Metropolis: 201 Mobys, 193 Ties,
   631 shaders, 1,297 textures, 1,987 UFrags, 4,848 Tie placements, and
   1,378 gameplay Moby placements;

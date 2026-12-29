@@ -49,7 +49,9 @@ also follow ReLunacy, as do the TOD animated-UV (`0x5C00`) and sky
 constant vectors, and the TOD and RFoM vertex light and coverage. The
 description of R3's vertex light scale, lightmap brightness scale, and second
 terrain layer is based on its research on later games and was checked on our
-disc.
+disc. The RFoM baked light (the `0x5500` lightmaps and the light colors, streams,
+and scales of terrain and Ties) follows ReLunacy too. The lightmap channel order,
+the direction signs, and the scales were checked on our disc.
 
 Tools of Destruction animation behavior was additionally checked through
 bounded static control-flow analysis using the MIT-licensed **Qwark's
@@ -62,6 +64,8 @@ Additional architectural and community references:
 
 - Resistance: Fall of Man Recomp, miroslavdanutalexandru-alt and contributors
   <https://github.com/miroslavdanutalexandru-alt/Resistance-Fall-of-Man-Recomp>
+- resistance-fall-of-man-pc-recomp, Simon3Sarkis
+  <https://github.com/Simon3Sarkis/resistance-fall-of-man-pc-recomp>
 - resistance-recomp, erikomis and contributors
   <https://github.com/erikomis/resistance-recomp>
 - Resistance3Port, miroslavdanutalexandru-alt and contributors

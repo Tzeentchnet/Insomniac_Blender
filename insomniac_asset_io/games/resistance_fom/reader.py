@@ -34,7 +34,7 @@ from ..resistance_2.formats import (
     Zone,
 )
 from ..resistance_2.reader import MAX_MESHES, _matrix_from_zyx
-from ..resistance_2.textures import texture_mip_size
+from ..resistance_2.textures import decode_texture, texture_mip_size
 from ..level_environment import LevelEnvironment, parse_rfom_environment
 from ..class_names import (
     ClassNames,
@@ -42,6 +42,7 @@ from ..class_names import (
     parse_rfom_class_names,
     read_class_id,
 )
+from .baked_light import decode_light_colors, decode_light_words
 from .debug_names import (
     GAME_DEBUG_CACHE_NAME,
     MAX_DEBUG_DAT_SIZE,
@@ -55,6 +56,8 @@ SECT_MOBY = 0xD100
 SECT_TIE = 0x3400
 SECT_MATERIAL = 0x5001
 SECT_TEXTURE = 0x5300
+SECT_LIGHTMAPS = 0x5500
+SECT_RESIDENT_PIXELS = 0x9950
 SECT_LEVEL_VERTICES = 0x9000
 SECT_LEVEL_INDICES = 0x9100
 SECT_REGIONS = 0x6200
@@ -91,6 +94,12 @@ GAMEPLAY_MARKER_STRIDE = 0x30
 GAMEPLAY_MOBY_GROUP_STRIDE = 0x10
 GAMEPLAY_AREA_STRIDE = 0x60
 
+NO_LIGHTMAP = 0xFFFF
+TEXTURE_LOCATION_LOCAL = 1
+TEXTURE_LOCATION_MAIN = 2
+# Every lightmap record asks the GPU to swap green and blue.
+LIGHTMAP_REMAP = 0xAAB4
+
 YARD_TO_METERS = np.float32(0.9144)
 REGION_SCALE = np.float32(YARD_TO_METERS / 256.0)
 MAX_GAMEPLAY_INSTANCES = 1_000_000
@@ -103,6 +112,28 @@ FOLIAGE_SHADER_TUID_BASE = 1 << 32
 class _TextureLocation:
     info: TextureInfo
     path: str
+
+
+@dataclass(frozen=True, slots=True)
+class _TiePrimitive:
+    shader_index: int
+    index_start: int
+    index_count: int
+    vertex_start: int
+    vertex_count: int
+    # First vertex in the lightmap UV and light color streams. In a Tie with
+    # a lightmap, the other primitives' light words skip the vertices that
+    # those streams hold.
+    lightmap_vertex_start: int
+    lightmapped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _RegionLight:
+    colors: np.ndarray | None = None
+    lightmap_index: int | None = None
+    lightmap_uvs: np.ndarray | None = None
+    lightmap_scale: float | None = None
 
 
 class ResistanceFomReader(RatchetTodReader):
@@ -122,12 +153,14 @@ class ResistanceFomReader(RatchetTodReader):
     material_lifted_blend_modes = frozenset()
     # RFoM has no proven prototype name table; only instances are named.
     provides_source_names = False
-    # RFoM lightmaps (0x5500) are not decoded yet.
-    terrain_lightmaps = False
-    tie_instance_lightmaps = False
+    # A lightmap (0x5500) holds a tangent-space light vector. The light's
+    # color is stored per vertex, for Ties once per placement.
+    directional_lightmap_model = "TANGENT_VECTOR"
+    lightmap_scales_brightness = True
+    tie_instance_vertex_light = True
     # One prop has a small cutout part with a coverage of zero, which hides it.
     vertex_coverage_alpha_modes = ("MASK", "BLEND", "ADDITIVE")
-    cubemap_resident_section = 0x9950
+    cubemap_resident_section = SECT_RESIDENT_PIXELS
     old_engine_uv_animations = False
 
     def __init__(
@@ -181,6 +214,7 @@ class ResistanceFomReader(RatchetTodReader):
         self._shader_cache: dict[int, ShaderInfo] = {}
         self._texture_cache: dict[int, DecodedTexture] = {}
         self._animation_offsets: dict[int, tuple[int, ...]] = {}
+        self._tie_primitive_cache: dict[int, tuple[_TiePrimitive, ...]] = {}
         self.warnings: list[str] = []
         self._debug_rejected_tables: set[str] = set()
         self._class_names_loaded = False
@@ -521,40 +555,56 @@ class ResistanceFomReader(RatchetTodReader):
             bind_pose_inverse_offset=0,
         )
 
-    def read_tie(self, tuid: int) -> TieAsset:
-        pointer = self._pointer(AssetKind.TIE, tuid)
-        base = pointer.offset
+    def _tie_primitives(self, tuid: int) -> tuple[_TiePrimitive, ...]:
+        cached = self._tie_primitive_cache.get(tuid)
+        if cached is not None:
+            return cached
+        base = self._pointer(AssetKind.TIE, tuid).offset
         mesh_table = self.main.u32(base)
         mesh_count = self.main.u16(base + 0x08)
-        vertex_start = self.main.u32(base + 0x10)
-        # Geometry and placements are both authored in yards.
-        scale = np.asarray(
-            self.main.vec3(base + 0x20),
-            dtype=np.float32,
-        ) * YARD_TO_METERS
         if mesh_count > MAX_MESHES:
             raise FormatError(
                 f"Tie_{tuid:08X}: unreasonable mesh count {mesh_count}"
             )
         if mesh_count and not mesh_table:
             raise FormatError(f"Tie_{tuid:08X}: mesh table is missing")
+        primitives = tuple(
+            _TiePrimitive(
+                shader_index=self.main.u16(mesh),
+                index_start=self.main.u32(mesh + 0x04),
+                index_count=self.main.u16(mesh + 0x08),
+                vertex_start=self.main.u16(mesh + 0x0C),
+                vertex_count=self.main.u16(mesh + 0x0A),
+                lightmap_vertex_start=self.main.u16(mesh + 0x0E),
+                lightmapped=bool(self.main.u8(mesh + 0x10) & 1),
+            )
+            for mesh in range(
+                mesh_table,
+                mesh_table + mesh_count * TIE_PRIMITIVE_STRIDE,
+                TIE_PRIMITIVE_STRIDE,
+            )
+        )
+        self._tie_primitive_cache[tuid] = primitives
+        return primitives
 
-        descriptors: list[tuple[int, int, int, int, int]] = []
-        max_vertex_end = 0
-        for mesh_index in range(mesh_count):
-            mesh = mesh_table + mesh_index * TIE_PRIMITIVE_STRIDE
-            descriptor = (
-                self.main.u16(mesh),
-                self.main.u32(mesh + 0x04),
-                self.main.u16(mesh + 0x08),
-                self.main.u16(mesh + 0x0C),
-                self.main.u16(mesh + 0x0A),
-            )
-            descriptors.append(descriptor)
-            max_vertex_end = max(
-                max_vertex_end,
-                (descriptor[3] + descriptor[4]) * 0x14,
-            )
+    def read_tie(self, tuid: int) -> TieAsset:
+        pointer = self._pointer(AssetKind.TIE, tuid)
+        base = pointer.offset
+        primitives = self._tie_primitives(tuid)
+        vertex_start = self.main.u32(base + 0x10)
+        lightmap_uv_start = self.main.u32(base + 0x14)
+        # Geometry and placements are both authored in yards.
+        scale = np.asarray(
+            self.main.vec3(base + 0x20),
+            dtype=np.float32,
+        ) * YARD_TO_METERS
+        max_vertex_end = max(
+            (
+                (primitive.vertex_start + primitive.vertex_count) * 0x14
+                for primitive in primitives
+            ),
+            default=0,
+        )
 
         vertex_section = self.vertices.require_section(SECT_LEVEL_VERTICES)
         index_section = self.vertices.require_section(SECT_LEVEL_INDICES)
@@ -570,14 +620,12 @@ class ResistanceFomReader(RatchetTodReader):
 
         meshes: list[MeshGeometry] = []
         shader_tuids: list[int] = []
-        for (
-            shader_index,
-            index_index,
-            index_count,
-            vertex_index,
-            vertex_count,
-        ) in descriptors:
-            index_offset = index_index * 2
+        for primitive in primitives:
+            shader_index = primitive.shader_index
+            index_count = primitive.index_count
+            vertex_index = primitive.vertex_start
+            vertex_count = primitive.vertex_count
+            index_offset = primitive.index_start * 2
             index_length = index_count * 2
             if index_offset + index_length > index_section.length:
                 raise FormatError(f"Tie_{tuid:08X}: index buffer overrun")
@@ -615,6 +663,12 @@ class ResistanceFomReader(RatchetTodReader):
                 ),
                 shader_index,
             )
+            if primitive.lightmapped and lightmap_uv_start:
+                mesh.secondary_uvs = self._tie_lightmap_uvs(
+                    vertex_section,
+                    lightmap_uv_start + primitive.lightmap_vertex_start * 4,
+                    vertex_count,
+                )
             meshes.append(mesh)
             shader_tuids.append(shader_index)
         return TieAsset(
@@ -622,6 +676,99 @@ class ResistanceFomReader(RatchetTodReader):
             meshes=meshes,
             shader_tuids=tuple(shader_tuids),
         )
+
+    def _tie_lightmap_uvs(
+        self,
+        vertex_section,
+        offset: int,
+        vertex_count: int,
+    ) -> np.ndarray | None:
+        length = vertex_count * 4
+        if offset + length > vertex_section.length:
+            return None
+        uvs = np.frombuffer(
+            self.source.read_slice(
+                self.vertices_path,
+                vertex_section.offset + offset,
+                length,
+            ),
+            dtype=self.main.endian + "f2",
+        ).astype(np.float32).reshape((vertex_count, 2))
+        # Some UVs are far outside the map. Its records clamp them to the edge.
+        return uvs if np.isfinite(uvs).all() else None
+
+    def read_tie_instance_light(
+        self,
+        instance: PlacedInstance,
+    ) -> list[np.ndarray]:
+        """Return the baked RGB light of a placement's vertices, per mesh.
+
+        A mesh that samples the placement's lightmap gets the light's color
+        and scale. The lightmap has its intensity and direction. The other
+        meshes get the whole light, as it is without a normal map.
+        """
+
+        section = self.main.require_section(SECT_TIE_INSTANCES)
+        base = section.offset + instance.instance_tuid * TIE_INSTANCE_STRIDE
+        has_lightmap = self.main.u16(base + 0x80) != NO_LIGHTMAP
+        color_start = self.main.u32(base + 0x84)
+        word_start = self.main.u32(base + 0x88)
+        lights: list[np.ndarray] = []
+        for primitive in self._tie_primitives(instance.asset_tuid):
+            scale = self.main.f32(
+                base + (0x98 if primitive.lightmapped else 0x9C)
+            )
+            if not np.isfinite(scale) or scale < 0.0:
+                raise FormatError(
+                    f"{self.main_path}: Tie placement "
+                    f"{instance.instance_tuid} has an invalid light scale"
+                )
+            if has_lightmap and primitive.lightmapped:
+                light = decode_light_colors(
+                    self._vertex_bytes(
+                        color_start,
+                        primitive.lightmap_vertex_start,
+                        primitive.vertex_count,
+                        2,
+                    )
+                )
+            else:
+                first = primitive.vertex_start
+                if has_lightmap:
+                    first -= primitive.lightmap_vertex_start
+                light = decode_light_words(
+                    self._vertex_bytes(
+                        word_start,
+                        first,
+                        primitive.vertex_count,
+                        4,
+                    )
+                )
+            lights.append(light * np.float32(scale))
+        return lights
+
+    def _vertex_bytes(
+        self,
+        stream: int,
+        first: int,
+        count: int,
+        size: int,
+    ) -> np.ndarray:
+        offset = stream + first * size
+        length = count * size
+        if (
+            not stream
+            or first < 0
+            or offset + length > self.source.size(self.textures_path)
+        ):
+            raise FormatError(
+                f"{self.textures_path}: baked vertex light at 0x{stream:08X} "
+                "is outside the resource"
+            )
+        return np.frombuffer(
+            self.source.read_slice(self.textures_path, offset, length),
+            dtype=np.uint8,
+        ).reshape((count, size))
 
     def read_shrub(self, tuid: int) -> TieAsset:
         base = self._pointer(AssetKind.SHRUB, tuid).offset
@@ -1054,6 +1201,100 @@ class ResistanceFomReader(RatchetTodReader):
             )
         return locations
 
+    @cached_property
+    def _lightmap_locations(self) -> dict[int, _TextureLocation]:
+        section = self.main.section(SECT_LIGHTMAPS)
+        if section is None:
+            return {}
+        self._validate_stride(section, TEXTURE_STRIDE, "lightmap")
+        resident = self.main.section(SECT_RESIDENT_PIXELS)
+        locations: dict[int, _TextureLocation] = {}
+        for index in range(section.count):
+            base = section.offset + index * TEXTURE_STRIDE
+            offset = self.main.u32(base)
+            format_code = self.main.u8(base + 0x06)
+            location = self.main.u8(base + 0x07) & 3
+            width = self.main.u16(base + 0x18)
+            height = self.main.u16(base + 0x1A)
+            remap = self.main.u32(base + 0x10) & 0xFFFF
+            if remap != LIGHTMAP_REMAP:
+                self._warn_once(
+                    "lightmap channels",
+                    f"Lightmap {index} skipped: unknown channel order "
+                    f"0x{remap:04X}",
+                )
+                continue
+            try:
+                length = texture_mip_size(width, height, format_code)
+            except InsomniacError as exc:
+                self._warn_once(
+                    "lightmap format",
+                    f"Lightmap {index} skipped: {exc}",
+                )
+                continue
+            if location == TEXTURE_LOCATION_MAIN and resident is not None:
+                path = self.main_path
+                limit = resident.offset + resident.length
+                offset += resident.offset
+            elif location == TEXTURE_LOCATION_LOCAL:
+                path = self.textures_path
+                limit = self.source.size(path)
+            else:
+                self._warn_once(
+                    "lightmap location",
+                    f"Lightmap {index} skipped: unknown pixel location",
+                )
+                continue
+            if offset + length > limit:
+                raise FormatError(
+                    f"{path}: lightmap {index} payload overruns the resource"
+                )
+            locations[index] = _TextureLocation(
+                info=TextureInfo(
+                    id=base,
+                    tuid=base,
+                    format_code=format_code,
+                    mip_count=self.main.u16(base + 0x04),
+                    width=width,
+                    height=height,
+                    offset=offset,
+                    length=length,
+                ),
+                path=path,
+            )
+        return locations
+
+    @cached_property
+    def _lightmap_infos(self) -> dict[int, TextureInfo]:
+        return {
+            index: location.info
+            for index, location in self._lightmap_locations.items()
+        }
+
+    def read_zone_lightmap(
+        self,
+        zone_tuid: int,
+        lightmap_index: int,
+    ) -> DecodedTexture:
+        """Read a lightmap as a light vector in tangent space.
+
+        Red and green are the signed X and inverted Y parts, as in normal
+        maps. Blue is the light on a surface without a normal map.
+        """
+
+        del zone_tuid
+        location = self._lightmap_locations.get(lightmap_index)
+        if location is None:
+            raise MissingResourceError(
+                f"{self.main_path}: lightmap {lightmap_index} is not readable"
+            )
+        info = location.info
+        texture = decode_texture(
+            info,
+            self.source.read_slice(location.path, info.offset, info.length),
+        )
+        return DecodedTexture(info, texture.rgba[..., (0, 2, 1, 3)])
+
     def read_level_collision(self) -> LevelCollisionScene:
         path = self._find_level_resource("ps3levelcoll.dat")
         return decode_level_collision_resource(
@@ -1075,12 +1316,19 @@ class ResistanceFomReader(RatchetTodReader):
                 base = section.offset + index * TIE_INSTANCE_STRIDE
                 matrix = self._read_single_matrix(self.main, base)
                 matrix[:3, 3] *= YARD_TO_METERS
+                lightmap_index = self.main.u16(base + 0x80)
+                lit = lightmap_index != NO_LIGHTMAP
                 tie_instances.append(
                     PlacedInstance(
                         asset_tuid=self.main.u32(base + 0x8C),
                         instance_tuid=index,
                         name=f"TieInstance_{index:04X}",
                         matrix=matrix,
+                        lightmap_index=lightmap_index if lit else None,
+                        lightmap_zone_tuid=0 if lit else None,
+                        lightmap_scale=(
+                            self.main.f32(base + 0x98) if lit else None
+                        ),
                     )
                 )
 
@@ -1088,6 +1336,24 @@ class ResistanceFomReader(RatchetTodReader):
         shrub_instances = self._read_shrub_instances()
         foliage_instances = self._read_foliage_instances()
         shader_tuids = self._localized_shaders(terrain)
+        lightmaps: dict[int, DecodedTexture] = {}
+        for lightmap_index in sorted(
+            {
+                mesh.lightmap_index
+                for mesh in terrain
+                if mesh.lightmap_index is not None
+            }
+        ):
+            try:
+                lightmaps[lightmap_index] = self.read_zone_lightmap(
+                    0,
+                    lightmap_index,
+                )
+            except InsomniacError as exc:
+                self._warn_once(
+                    "terrain lightmap",
+                    f"Terrain lightmaps skipped: {exc}",
+                )
         if (
             not tie_instances
             and not terrain
@@ -1101,6 +1367,7 @@ class ResistanceFomReader(RatchetTodReader):
                 tie_instances=tie_instances,
                 terrain_meshes=terrain,
                 shader_tuids=shader_tuids,
+                directional_lightmaps=lightmaps,
                 shrub_instances=shrub_instances,
                 foliage_instances=foliage_instances,
             )
@@ -1340,6 +1607,7 @@ class ResistanceFomReader(RatchetTodReader):
                 ),
                 shader_index,
             )
+            light = self._read_region_light(index, base, vertices)
             indices = np.frombuffer(
                 self.source.read_slice(
                     self.vertices_path,
@@ -1357,9 +1625,54 @@ class ResistanceFomReader(RatchetTodReader):
                     uvs=uvs,
                     indices=indices,
                     colors=colors,
+                    secondary_uvs=light.lightmap_uvs,
+                    lightmap_index=light.lightmap_index,
+                    lightmap_scale=light.lightmap_scale,
+                    light_colors=light.colors,
                 )
             )
         return terrain
+
+    def _read_region_light(
+        self,
+        index: int,
+        base: int,
+        vertices: memoryview,
+    ) -> _RegionLight:
+        scale = self.main.f32(base + 0x74)
+        if not np.isfinite(scale) or scale < 0.0:
+            self._warn_once(
+                "region light scale",
+                f"Region {index} has an invalid light scale",
+            )
+            return _RegionLight()
+        data = np.frombuffer(vertices, dtype=np.uint8).reshape(
+            (-1, REGION_VERTEX_STRIDE)
+        )
+        colors = decode_light_colors(data[:, 0x18:0x1A]) * np.float32(scale)
+        lightmap_index = self.main.u16(base + 0x62)
+        if lightmap_index == NO_LIGHTMAP:
+            # The bytes of the lightmap UV hold the light vector instead.
+            intensity = data[:, 0x0E:0x0F].astype(np.float32) / 255.0
+            return _RegionLight(colors=colors * intensity)
+        uvs = np.ndarray(
+            shape=(len(data), 2),
+            dtype=self.main.endian + "f2",
+            buffer=vertices,
+            offset=0x0C,
+            strides=(REGION_VERTEX_STRIDE, 2),
+        ).astype(np.float32)
+        if (
+            lightmap_index not in self._lightmap_locations
+            or not np.isfinite(uvs).all()
+        ):
+            return _RegionLight()
+        return _RegionLight(
+            colors=colors,
+            lightmap_index=lightmap_index,
+            lightmap_uvs=uvs,
+            lightmap_scale=scale,
+        )
 
     def read_level_environment(self) -> LevelEnvironment | None:
         """The 0x8A00 ambient and directional lights; RFoM has no fog record."""

@@ -50,7 +50,8 @@ both fields from `PARAM.SFO`.
 | Level collision | Optional world, Tie, and collision-only placed triangle meshes from `ps3levelcoll.dat`; disabled by default |
 | Level lighting | Ambient colour and two directional lights as Sun lamps and a World |
 | Environment cubemaps | Decoded to equirectangular images on the level World (HDR exponent kept in alpha) |
-| Lightmaps, light volumes, renderable VFX, and embedded gameplay payload semantics | Not yet implemented |
+| Baked lighting | Lightmaps and vertex light on terrain and placed Ties, relative to the level's bright areas |
+| Light volumes, renderable VFX, and embedded gameplay payload semantics | Not yet implemented |
 
 See [Resistance: Fall of Man formats](docs/formats/resistance_fom.md) and
 [known issues](docs/known_issues.md) for the verified layouts and remaining

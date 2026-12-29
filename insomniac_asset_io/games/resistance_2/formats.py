@@ -118,6 +118,10 @@ class MeshGeometry:
     indices: IntArray
     secondary_uvs: FloatArray | None = None
     colors: FloatArray | None = None
+    # Baked RGB light of each vertex, relative to the level's bright areas.
+    light_colors: FloatArray | None = None
+    # UV of each triangle corner in the light tile of a placement, V up.
+    light_tile_uvs: FloatArray | None = None
     foliage_card_centers: FloatArray | None = None
     foliage_card_offsets: FloatArray | None = None
     foliage_normals: FloatArray | None = None
@@ -383,6 +387,9 @@ class TerrainMesh:
     lightmap_index: int | None = None
     # Brightness the game multiplies the lightmap by, where it stores one.
     lightmap_scale: float | None = None
+    # RGB light of each vertex, as the game applies it to stored textures.
+    # A lightmap, if there is one, varies it further.
+    light_colors: FloatArray | None = None
     uv_animation: UvAnimation | None = None
 
 

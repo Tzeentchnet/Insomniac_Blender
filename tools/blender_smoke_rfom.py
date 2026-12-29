@@ -119,6 +119,26 @@ def main() -> None:
                     f"{expected_vegetation}, imported "
                     f"{imported_vegetation}"
                 )
+            if args.materials:
+                instances = [
+                    instance for zone in zones for instance in zone.tie_instances
+                ]
+                expected_light = {
+                    "insomniac_light_tile_uv_scale": len(instances),
+                    "insomniac_lightmap_uv_scale": sum(
+                        instance.lightmap_index is not None
+                        for instance in instances
+                    ),
+                }
+                imported_light = {
+                    name: sum(name in obj for obj in bpy.data.objects)
+                    for name in expected_light
+                }
+                if imported_light != expected_light:
+                    raise RuntimeError(
+                        "Baked Tie light mismatch: expected "
+                        f"{expected_light}, imported {imported_light}"
+                    )
             regions = reader.read_gameplay_regions()
             expected_gameplay = {
                 "MOBY": sum(len(region.moby_instances) for region in regions),

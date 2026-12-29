@@ -22,6 +22,7 @@ from ..core.collision import (
     validate_collision_scene,
 )
 from ..core.errors import InsomniacError
+from ..core.light_tiles import LightTileLayout, build_light_tile_layout
 from ..games.level_environment import LevelEnvironment
 from ..games.old_engine_cubemaps import (
     EnvironmentCubemap,
@@ -83,6 +84,10 @@ _TIE_LIGHTMAP_ATLAS_MAX_HEIGHT = 8192
 _TIE_LIGHTMAP_SCALE_ATTRIBUTE = "insomniac_lightmap_uv_scale"
 _TIE_LIGHTMAP_OFFSET_ATTRIBUTE = "insomniac_lightmap_uv_offset"
 _LIGHTMAP_BRIGHTNESS_ATTRIBUTE = "insomniac_lightmap_brightness"
+_TIE_LIGHT_TILE_SCALE_ATTRIBUTE = "insomniac_light_tile_uv_scale"
+_TIE_LIGHT_TILE_OFFSET_ATTRIBUTE = "insomniac_light_tile_uv_offset"
+_BAKED_LIGHT_ATTRIBUTE = "InsomniacBakedLight"
+_LIGHT_TILE_UV_MAP = "LightTileUV"
 # How the light that a level's lightmaps are shown relative to is measured.
 _LIGHTMAP_REFERENCE_SAMPLES = 400
 _LIGHTMAP_REFERENCE_PERCENTILE = 0.9
@@ -263,12 +268,25 @@ class _MaterialFactory:
         )
         self.materials: dict[int, bpy.types.Material] = {}
         self.terrain_materials: dict[
-            tuple[int, int, int | None, float | None, bool],
+            tuple[int, int, int | None, float | None, bool, bool],
             bpy.types.Material,
         ] = {}
         self.vertex_lit_materials: dict[
-            tuple[str, int, bool, bool],
+            tuple[str, int, bool, bool, bool],
             bpy.types.Material,
+        ] = {}
+        # RFoM lightmaps hold a light vector, and the light's color is stored
+        # per vertex. R3's hold a color and the radiosity normal map basis.
+        self.vector_lightmaps = (
+            getattr(reader, "directional_lightmap_model", None)
+            == "TANGENT_VECTOR"
+        )
+        self.tie_light_atlas: bpy.types.Image | None = None
+        self.tie_light_layouts: dict[int, LightTileLayout] = {}
+        # UV scale, UV offset, and brightness of each placement's light tile.
+        self.tie_light_tiles: dict[
+            tuple[int, int],
+            tuple[float, float, float, float, float],
         ] = {}
         self.tie_lightmap_atlas: bpy.types.Image | None = None
         self.tie_directional_lightmap_atlas: bpy.types.Image | None = None
@@ -356,9 +374,15 @@ class _MaterialFactory:
         for index, repeat in zip(chosen.tolist(), repeats.tolist()):
             key = references[index]
             try:
-                light = self._lightmap_light(
-                    self.reader.read_zone_lightmap(*key).rgba,
-                    self.reader.read_zone_directional_lightmap(*key).rgba,
+                lightmap = self.reader.read_zone_lightmap(*key).rgba
+                light = (
+                    # Blue is the light on a surface without a normal map.
+                    lightmap[::4, ::4, 2].astype(np.float32).ravel() / 255.0
+                    if self.vector_lightmaps
+                    else self._lightmap_light(
+                        lightmap,
+                        self.reader.read_zone_directional_lightmap(*key).rgba,
+                    )
                 )
             except InsomniacError:
                 # Reported when the lightmap itself is imported.
@@ -402,6 +426,148 @@ class _MaterialFactory:
             return None
         return scale / self.lightmap_reference
 
+    def relative_light(self, light: np.ndarray) -> np.ndarray:
+        """Return stored light relative to the level's bright areas."""
+
+        return light / (self.lightmap_reference or 1.0)
+
+    def prepare_tie_light_atlas(self, zones: Iterable[Zone]) -> None:
+        """Pack the vertex light of all Tie placements into one image."""
+
+        if not self.enabled or not getattr(
+            self.reader,
+            "tie_instance_vertex_light",
+            False,
+        ):
+            return
+        instances = {
+            (instance.asset_tuid, instance.instance_tuid): instance
+            for zone in zones
+            for instance in zone.tie_instances
+        }
+        layouts: dict[int, LightTileLayout | None] = {}
+        for instance in instances.values():
+            tuid = instance.asset_tuid
+            if tuid in layouts:
+                continue
+            try:
+                layouts[tuid] = build_light_tile_layout(
+                    [
+                        (mesh.indices, len(mesh.positions))
+                        for mesh in self.reader.read_tie(tuid).meshes
+                    ]
+                )
+            except InsomniacError:
+                # Reported when the Tie itself is imported.
+                layouts[tuid] = None
+        tiles: dict[tuple[int, int], tuple[np.ndarray, float]] = {}
+        skipped: list[InsomniacError] = []
+        for key, instance in instances.items():
+            layout = layouts[instance.asset_tuid]
+            if layout is None:
+                continue
+            try:
+                lights = self.reader.read_tie_instance_light(instance)
+            except InsomniacError as exc:
+                skipped.append(exc)
+                continue
+            tiles[key] = layout.fill(np.concatenate(lights))
+        if skipped:
+            self._warn(
+                f"Baked light of {len(skipped)} Tie placements skipped: "
+                f"{skipped[0]}"
+            )
+        if not tiles:
+            return
+        try:
+            atlas_width, atlas_height, placements = (
+                self._pack_tie_lightmap_atlas(
+                    [
+                        (key, None, tile.shape[1], tile.shape[0])
+                        for key, (tile, _peak) in tiles.items()
+                    ],
+                    # The UVs are at texel centers, so nothing can bleed in.
+                    padding=0,
+                )
+            )
+        except InsomniacError as exc:
+            self._warn(f"Baked light of Ties skipped: {exc}")
+            return
+        # Objects without a tile use the first texels, which stay white.
+        atlas = np.full((atlas_height, atlas_width, 4), 255, dtype=np.uint8)
+        for key, (x, y, width, height) in placements.items():
+            tile, peak = tiles.pop(key)
+            atlas[y : y + height, x : x + width, :3] = tile
+            self.tie_light_tiles[key] = (
+                width / atlas_width,
+                height / atlas_height,
+                x / atlas_width,
+                y / atlas_height,
+                float(self.relative_light(peak)),
+            )
+        scope = _reader_asset_scope(self.reader)
+        name = "_".join(
+            part
+            for part in (_reader_asset_prefix(self.reader), scope)
+            if part
+        )
+        self.tie_light_atlas = self._level_atlas_image(
+            f"{name}_Tie_Light_Atlas",
+            scope,
+            "tie_light_atlas",
+            atlas,
+        )
+        self.tie_light_atlas["insomniac_light_tile_count"] = len(placements)
+        self.images[(0, "tie_light_atlas", scope)] = self.tie_light_atlas
+        self.tie_light_layouts = {
+            tuid: layout
+            for tuid, layout in layouts.items()
+            if layout is not None
+        }
+
+    def _level_atlas_image(
+        self,
+        name: str,
+        scope: str,
+        role: str,
+        atlas: np.ndarray,
+    ) -> bpy.types.Image:
+        """Return a packed data image of the atlas, bottom row first."""
+
+        height, width = atlas.shape[:2]
+        image = next(
+            (
+                candidate
+                for candidate in bpy.data.images
+                if candidate.name == name
+                and candidate.get("insomniac_texture_role") == role
+                and tuple(candidate.size) == (width, height)
+            ),
+            None,
+        )
+        if image is None:
+            image = bpy.data.images.new(
+                name,
+                width=width,
+                height=height,
+                alpha=True,
+                float_buffer=False,
+                is_data=True,
+            )
+            pixels = np.multiply(
+                atlas,
+                np.float32(1.0 / 255.0),
+                dtype=np.float32,
+            ).ravel()
+            image.pixels.foreach_set(pixels)
+            image.pack()
+            image.update()
+        self._apply_colorspace(image, role)
+        image["insomniac_texture_role"] = role
+        image["insomniac_asset_scope"] = scope
+        image[_IMAGE_HAS_ALPHA_KEY] = False
+        return image
+
     def prepare_tie_lightmap_atlas(
         self,
         zones: Iterable[Zone],
@@ -412,6 +578,9 @@ class _MaterialFactory:
                 getattr(self.reader, "tie_instance_lightmaps", False)
             )
         ):
+            return
+        if self.vector_lightmaps and self.tie_light_atlas is None:
+            # The lightmaps have no color or brightness of their own.
             return
         # R3 zone lightmaps are large and reduced 4x; TOD's per-placement
         # bakes are 32-256 texels and keep their resolution.
@@ -524,7 +693,11 @@ class _MaterialFactory:
         atlas_width, atlas_height, placements = (
             self._pack_tie_lightmap_atlas(records)
         )
-        scope = _safe_name(
+        scope = (
+            _reader_asset_scope(self.reader)
+            if self.vector_lightmaps
+            else ""
+        ) or _safe_name(
             str(getattr(self.reader, "resource_prefix", "level"))
             .replace("\\", "_")
             .replace("/", "_")
@@ -542,7 +715,9 @@ class _MaterialFactory:
             name=name,
             scope=scope,
             texture_role="tie_lightmap_atlas",
-            colorspace_role="lightmap",
+            colorspace_role=(
+                "directional_lightmap" if self.vector_lightmaps else "lightmap"
+            ),
             label="Tie lightmap",
             atlas_width=atlas_width,
             atlas_height=atlas_height,
@@ -550,7 +725,14 @@ class _MaterialFactory:
             placements=placements,
             texture_reader=texture_reader,
             resize=self._downsample_tie_lightmap,
-            is_data=False,
+            is_data=self.vector_lightmaps,
+            # Objects without a lightmap use the first texels. Those must not
+            # change the light: white, or the vector straight up.
+            background=(
+                (128, 128, 255, 255)
+                if self.vector_lightmaps
+                else (255, 255, 255, 255)
+            ),
         )
         self.images[(0, "tie_lightmap_atlas", scope)] = image
         self.tie_lightmap_atlas = image
@@ -571,6 +753,7 @@ class _MaterialFactory:
                 texture_reader=directional_texture_reader,
                 resize=self._resize_directional_lightmap,
                 is_data=True,
+                background=(255, 255, 255, 255),
             )
             self.images[
                 (0, "tie_directional_lightmap_atlas", scope)
@@ -609,6 +792,7 @@ class _MaterialFactory:
         texture_reader: Callable[[int, int], DecodedTexture],
         resize: Callable[[np.ndarray, int, int], np.ndarray],
         is_data: bool,
+        background: tuple[int, int, int, int],
     ) -> bpy.types.Image:
         image = next(
             (
@@ -633,7 +817,7 @@ class _MaterialFactory:
             )
             atlas = np.full(
                 (atlas_height, atlas_width, 4),
-                255,
+                background,
                 dtype=np.uint8,
             )
             for key, _info, width, height in records:
@@ -698,14 +882,14 @@ class _MaterialFactory:
     @staticmethod
     def _pack_tie_lightmap_atlas(
         records: list[
-            tuple[tuple[int, int], TextureInfo, int, int]
+            tuple[tuple[int, int], TextureInfo | None, int, int]
         ],
+        padding: int = _TIE_LIGHTMAP_ATLAS_PADDING,
     ) -> tuple[
         int,
         int,
         dict[tuple[int, int], tuple[int, int, int, int]],
     ]:
-        padding = _TIE_LIGHTMAP_ATLAS_PADDING
         ordered = sorted(
             records,
             key=lambda record: (record[3], record[2], record[0]),
@@ -973,10 +1157,12 @@ class _MaterialFactory:
         *,
         vertex_colors: bool,
         lightmap_scale: float | None = None,
+        baked_light: bool = False,
     ) -> bpy.types.Material:
         base_material = self.material(shader_tuid)
         if not self.enabled or (
             not vertex_colors
+            and not baked_light
             and lightmap is None
             and directional_lightmap is None
         ):
@@ -987,6 +1173,7 @@ class _MaterialFactory:
             lightmap_index,
             lightmap_scale,
             vertex_colors,
+            baked_light,
         )
         cached = self.terrain_materials.get(key)
         if cached is not None:
@@ -1020,12 +1207,17 @@ class _MaterialFactory:
                     node_label=_reader_game_label(self.reader),
                 )
             lightmap_uv: bpy.types.NodeSocket | None = None
+            light_vector: bpy.types.NodeSocket | None = None
             if (
                 lightmap is not None or directional_lightmap is not None
             ) and lightmap_index is not None:
                 uv_map = material.node_tree.nodes.new("ShaderNodeUVMap")
-                uv_map.name = "R3_Terrain_Lightmap_UV"
-                uv_map.label = "R3 lightmap UV1"
+                if self.vector_lightmaps:
+                    uv_map.name = "Baked_Light_Lightmap_UV"
+                    uv_map.label = "Terrain lightmap UV"
+                else:
+                    uv_map.name = "R3_Terrain_Lightmap_UV"
+                    uv_map.label = "R3 lightmap UV1"
                 uv_map.uv_map = "LightmapUV"
                 uv_map.location = (-600.0, -100.0)
                 lightmap_uv = uv_map.outputs["UV"]
@@ -1077,13 +1269,21 @@ class _MaterialFactory:
                 directional_texture = material.node_tree.nodes.new(
                     "ShaderNodeTexImage"
                 )
-                directional_texture.name = (
-                    f"R3_Terrain_Directional_Lightmap_"
-                    f"{lightmap_index:04X}"
-                )
-                directional_texture.label = (
-                    "R3 radiosity-normal-map coefficients"
-                )
+                if self.vector_lightmaps:
+                    directional_texture.name = (
+                        f"Baked_Light_Terrain_Lightmap_{lightmap_index:04X}"
+                    )
+                    directional_texture.label = (
+                        "Baked tangent-space light vector"
+                    )
+                else:
+                    directional_texture.name = (
+                        f"R3_Terrain_Directional_Lightmap_"
+                        f"{lightmap_index:04X}"
+                    )
+                    directional_texture.label = (
+                        "R3 radiosity-normal-map coefficients"
+                    )
                 directional_texture.image = directional_image
                 directional_texture.extension = "EXTEND"
                 directional_texture.location = (-350.0, -275.0)
@@ -1091,16 +1291,35 @@ class _MaterialFactory:
                     lightmap_uv,
                     directional_texture.inputs["Vector"],
                 )
-                color_output = self._multiply_directional_lightmap(
-                    material,
-                    principled,
-                    color_output,
-                    directional_texture.outputs["Color"],
-                    prefix="R3_Terrain",
-                )
+                if self.vector_lightmaps:
+                    light_vector = directional_texture.outputs["Color"]
+                else:
+                    color_output = self._multiply_directional_lightmap(
+                        material,
+                        principled,
+                        color_output,
+                        directional_texture.outputs["Color"],
+                        prefix="R3_Terrain",
+                    )
                 material["insomniac_directional_lightmap_image"] = (
                     directional_image.name
                 )
+            if baked_light:
+                light = material.node_tree.nodes.new("ShaderNodeAttribute")
+                light.name = "Baked_Light_Vertex_Color"
+                light.label = "Baked light of each vertex"
+                light.attribute_type = "GEOMETRY"
+                light.attribute_name = _BAKED_LIGHT_ATTRIBUTE
+                color_output = self._multiply_baked_light(
+                    material,
+                    principled,
+                    color_output,
+                    light.outputs["Vector"],
+                    vector=light_vector,
+                )
+                if lightmap_scale is not None:
+                    # The vertex light includes it.
+                    material["insomniac_lightmap_scale"] = lightmap_scale
             brightness = self.lightmap_brightness(lightmap_scale)
             if lightmap is not None and brightness is not None:
                 value = material.node_tree.nodes.new("ShaderNodeValue")
@@ -1130,11 +1349,20 @@ class _MaterialFactory:
         variant_kind: str,
         lightmapped: bool = False,
         vertex_colors: bool = True,
+        baked_light: bool = False,
     ) -> bpy.types.Material:
         base_material = self.material(shader_tuid)
-        if not self.enabled or not (vertex_colors or lightmapped):
+        if not self.enabled or not (
+            vertex_colors or lightmapped or baked_light
+        ):
             return base_material
-        key = (variant_kind, shader_tuid, lightmapped, vertex_colors)
+        key = (
+            variant_kind,
+            shader_tuid,
+            lightmapped,
+            vertex_colors,
+            baked_light,
+        )
         cached = self.vertex_lit_materials.get(key)
         if cached is not None:
             return cached
@@ -1145,8 +1373,10 @@ class _MaterialFactory:
                 f"{base_material.name}_{variant_kind}_Vertex_Lighting"
                 f"{suffix}"
             )
-        else:
+        elif lightmapped:
             material.name = f"{base_material.name}_{variant_kind}_Lightmap"
+        else:
+            material.name = f"{base_material.name}_{variant_kind}_Baked_Light"
         material["insomniac_vertex_lit_material"] = vertex_colors
         material["insomniac_vertex_lit_kind"] = variant_kind
         material["insomniac_tie_lightmap_material"] = lightmapped
@@ -1165,7 +1395,14 @@ class _MaterialFactory:
                         f"{variant_kind.lower()}"
                     ),
                 )
-            if (
+            if baked_light and self.tie_light_atlas is not None:
+                color_output = self._multiply_tie_baked_light(
+                    material,
+                    principled,
+                    color_output,
+                    lightmapped=lightmapped,
+                )
+            elif (
                 variant_kind == "TIE"
                 and lightmapped
                 and self.tie_lightmap_atlas is not None
@@ -1253,44 +1490,61 @@ class _MaterialFactory:
             links.new(vertex_color.outputs["Color"], multiply.inputs[2])
             links.new(multiply.outputs["Color"], socket)
 
-    def _multiply_tie_lightmap(
-        self,
+    @staticmethod
+    def _tie_atlas_uv(
         material: bpy.types.Material,
-        color_output: bpy.types.NodeSocket,
+        *,
+        name: str,
+        uv_label: str,
+        uv_map_name: str,
+        scale_attribute: str,
+        offset_attribute: str,
+        clamp: bool = False,
+        location_y: float = 0.0,
     ) -> bpy.types.NodeSocket:
+        """Return the UV of a placement's tile in an atlas."""
+
         uv_map = material.node_tree.nodes.new("ShaderNodeUVMap")
-        uv_map.name = "R3_TIE_Lightmap_UV"
-        uv_map.label = "R3 Tie lightmap UV2"
-        uv_map.uv_map = "LightmapUV"
-        uv_map.location = (-350.0, -75.0)
+        uv_map.name = f"{name}_UV"
+        uv_map.label = uv_label
+        uv_map.uv_map = uv_map_name
+        uv_map.location = (-350.0, location_y - 75.0)
+        tile_uv = uv_map.outputs["UV"]
+        if clamp:
+            # The atlas has other tiles where the game repeats the edge.
+            for operation, limit in (("MAXIMUM", 0.0), ("MINIMUM", 1.0)):
+                node = material.node_tree.nodes.new("ShaderNodeVectorMath")
+                node.name = f"{name}_UV_{operation.title()}"
+                node.operation = operation
+                node.inputs[1].default_value = (limit, limit, limit)
+                node.location = (-200.0, location_y - 75.0)
+                material.node_tree.links.new(tile_uv, node.inputs[0])
+                tile_uv = node.outputs["Vector"]
         scale = material.node_tree.nodes.new("ShaderNodeAttribute")
-        scale.name = "R3_TIE_Lightmap_Scale"
+        scale.name = f"{name}_Scale"
         scale.label = "Per-instance atlas scale"
         scale.attribute_type = "OBJECT"
-        scale.attribute_name = _TIE_LIGHTMAP_SCALE_ATTRIBUTE
-        scale.location = (-350.0, -225.0)
+        scale.attribute_name = scale_attribute
+        scale.location = (-350.0, location_y - 225.0)
         offset = material.node_tree.nodes.new("ShaderNodeAttribute")
-        offset.name = "R3_TIE_Lightmap_Offset"
+        offset.name = f"{name}_Offset"
         offset.label = "Per-instance atlas offset"
         offset.attribute_type = "OBJECT"
-        offset.attribute_name = _TIE_LIGHTMAP_OFFSET_ATTRIBUTE
-        offset.location = (-350.0, -375.0)
+        offset.attribute_name = offset_attribute
+        offset.location = (-350.0, location_y - 375.0)
         scale_uv = material.node_tree.nodes.new("ShaderNodeVectorMath")
-        scale_uv.name = "R3_TIE_Lightmap_UV_Scale"
+        scale_uv.name = f"{name}_UV_Scale"
         scale_uv.operation = "MULTIPLY"
-        scale_uv.location = (-75.0, -100.0)
-        material.node_tree.links.new(
-            uv_map.outputs["UV"],
-            scale_uv.inputs[0],
-        )
+        scale_uv.location = (-75.0, location_y - 100.0)
+        material.node_tree.links.new(tile_uv, scale_uv.inputs[0])
         material.node_tree.links.new(
             scale.outputs["Vector"],
             scale_uv.inputs[1],
         )
         offset_uv = material.node_tree.nodes.new("ShaderNodeVectorMath")
-        offset_uv.name = "R3_TIE_Lightmap_UV_Offset"
+        offset_uv.name = f"{name}_UV_Offset"
         offset_uv.operation = "ADD"
-        offset_uv.location = (125.0, -100.0)
+        offset_uv.location = (125.0, location_y - 100.0)
         material.node_tree.links.new(
             scale_uv.outputs["Vector"],
             offset_uv.inputs[0],
@@ -1299,16 +1553,187 @@ class _MaterialFactory:
             offset.outputs["Vector"],
             offset_uv.inputs[1],
         )
+        return offset_uv.outputs["Vector"]
+
+    def _multiply_tie_baked_light(
+        self,
+        material: bpy.types.Material,
+        principled: bpy.types.Node,
+        color_output: bpy.types.NodeSocket,
+        *,
+        lightmapped: bool,
+    ) -> bpy.types.NodeSocket:
+        nodes = material.node_tree.nodes
+        links = material.node_tree.links
+        light = nodes.new("ShaderNodeTexImage")
+        light.name = "Baked_Light_Tie_Atlas"
+        light.label = "Baked light of each placement's vertices"
+        light.image = self.tie_light_atlas
+        light.extension = "EXTEND"
+        light.location = (350.0, -500.0)
+        links.new(
+            self._tie_atlas_uv(
+                material,
+                name="Baked_Light_Tile",
+                uv_label="Baked light tile UV",
+                uv_map_name=_LIGHT_TILE_UV_MAP,
+                scale_attribute=_TIE_LIGHT_TILE_SCALE_ATTRIBUTE,
+                offset_attribute=_TIE_LIGHT_TILE_OFFSET_ATTRIBUTE,
+                location_y=-400.0,
+            ),
+            light.inputs["Vector"],
+        )
+        material["insomniac_light_image"] = self.tie_light_atlas.name
+        vector = None
+        if lightmapped and self.tie_lightmap_atlas is not None:
+            texture = nodes.new("ShaderNodeTexImage")
+            texture.name = "Baked_Light_Tie_Lightmap_Atlas"
+            texture.label = "Baked tangent-space light vector"
+            texture.image = self.tie_lightmap_atlas
+            texture.extension = "EXTEND"
+            texture.location = (350.0, -100.0)
+            links.new(
+                self._tie_atlas_uv(
+                    material,
+                    name="Baked_Light_Lightmap",
+                    uv_label="Tie lightmap UV",
+                    uv_map_name="LightmapUV",
+                    scale_attribute=_TIE_LIGHTMAP_SCALE_ATTRIBUTE,
+                    offset_attribute=_TIE_LIGHTMAP_OFFSET_ATTRIBUTE,
+                    clamp=True,
+                ),
+                texture.inputs["Vector"],
+            )
+            vector = texture.outputs["Color"]
+            material["insomniac_lightmap_image"] = self.tie_lightmap_atlas.name
+        return self._multiply_baked_light(
+            material,
+            principled,
+            color_output,
+            light.outputs["Color"],
+            vector=vector,
+            brightness=self._object_lightmap_brightness(
+                material,
+                prefix="Baked_Light",
+                label="Light that a full texel stands for",
+            ),
+        )
+
+    def _multiply_baked_light(
+        self,
+        material: bpy.types.Material,
+        principled: bpy.types.Node,
+        color_output: bpy.types.NodeSocket,
+        light: bpy.types.NodeSocket,
+        *,
+        vector: bpy.types.NodeSocket | None,
+        brightness: bpy.types.NodeSocket | None = None,
+    ) -> bpy.types.NodeSocket:
+        """Multiply a color by light that is stored as the game applies it.
+
+        ``vector`` is a lightmap's light vector. Its dot product with the
+        tangent-space normal scales the light.
+        """
+
+        nodes = material.node_tree.nodes
+        links = material.node_tree.links
+        factor = brightness
+        if vector is not None:
+            decode = nodes.new("ShaderNodeVectorMath")
+            decode.name = "Baked_Light_Vector"
+            decode.label = "Signed X, inverted signed Y, and light"
+            decode.operation = "MULTIPLY_ADD"
+            decode.inputs[1].default_value = (2.0, -2.0, 1.0)
+            decode.inputs[2].default_value = (-1.0, 1.0, 0.0)
+            links.new(vector, decode.inputs[0])
+            dot = nodes.new("ShaderNodeVectorMath")
+            dot.name = "Baked_Light_Dot"
+            dot.operation = "DOT_PRODUCT"
+            links.new(decode.outputs["Vector"], dot.inputs[0])
+            links.new(
+                self._tangent_normal_output(
+                    material,
+                    principled,
+                    prefix="Baked_Light",
+                ),
+                dot.inputs[1],
+            )
+            response = nodes.new("ShaderNodeMath")
+            response.name = "Baked_Light_Response"
+            response.operation = "MAXIMUM"
+            response.inputs[1].default_value = 0.0
+            links.new(dot.outputs["Value"], response.inputs[0])
+            factor = response.outputs["Value"]
+            if brightness is not None:
+                combine = nodes.new("ShaderNodeMath")
+                combine.name = "Baked_Light_Factor"
+                combine.operation = "MULTIPLY"
+                links.new(factor, combine.inputs[0])
+                links.new(brightness, combine.inputs[1])
+                factor = combine.outputs["Value"]
+            material["insomniac_directional_lightmap"] = True
+            material["insomniac_directional_lightmap_model"] = "TANGENT_VECTOR"
+        if factor is not None:
+            scale = nodes.new("ShaderNodeVectorMath")
+            scale.name = "Baked_Light_Scale"
+            scale.operation = "SCALE"
+            links.new(light, scale.inputs[0])
+            links.new(factor, scale.inputs["Scale"])
+            light = scale.outputs["Vector"]
+        # The game multiplies stored textures without decoding their gamma.
+        # Blender does decode them, so encode the color for this step. With
+        # the sRGB curve, x is stored as 1.055 * (x ** (1 / 2.4) - bias).
+        bias = (0.055 / 1.055,) * 3
+        encode = nodes.new("ShaderNodeGamma")
+        encode.name = "Baked_Light_Encode"
+        encode.inputs["Gamma"].default_value = 1.0 / 2.4
+        links.new(color_output, encode.inputs["Color"])
+        remove_bias = nodes.new("ShaderNodeVectorMath")
+        remove_bias.name = "Baked_Light_Remove_Bias"
+        remove_bias.operation = "SUBTRACT"
+        remove_bias.inputs[1].default_value = bias
+        links.new(encode.outputs["Color"], remove_bias.inputs[0])
+        multiply = nodes.new("ShaderNodeVectorMath")
+        multiply.name = "Baked_Light_Multiply"
+        multiply.label = "Stored albedo x baked light"
+        multiply.operation = "MULTIPLY"
+        links.new(remove_bias.outputs["Vector"], multiply.inputs[0])
+        links.new(light, multiply.inputs[1])
+        add_bias = nodes.new("ShaderNodeMixRGB")
+        add_bias.name = "Baked_Light_Add_Bias"
+        add_bias.blend_type = "ADD"
+        # A base color above 1 would add light with every bounce in Cycles.
+        add_bias.use_clamp = True
+        add_bias.inputs[0].default_value = 1.0
+        add_bias.inputs[2].default_value = (*bias, 1.0)
+        links.new(multiply.outputs["Vector"], add_bias.inputs[1])
+        decode_color = nodes.new("ShaderNodeGamma")
+        decode_color.name = "Baked_Light_Decode"
+        decode_color.inputs["Gamma"].default_value = 2.4
+        links.new(add_bias.outputs["Color"], decode_color.inputs["Color"])
+        material["insomniac_baked_light"] = True
+        return decode_color.outputs["Color"]
+
+    def _multiply_tie_lightmap(
+        self,
+        material: bpy.types.Material,
+        color_output: bpy.types.NodeSocket,
+    ) -> bpy.types.NodeSocket:
+        atlas_uv = self._tie_atlas_uv(
+            material,
+            name="R3_TIE_Lightmap",
+            uv_label="R3 Tie lightmap UV2",
+            uv_map_name="LightmapUV",
+            scale_attribute=_TIE_LIGHTMAP_SCALE_ATTRIBUTE,
+            offset_attribute=_TIE_LIGHTMAP_OFFSET_ATTRIBUTE,
+        )
         texture = material.node_tree.nodes.new("ShaderNodeTexImage")
         texture.name = "R3_TIE_Lightmap_Atlas"
         texture.label = "R3 compact Tie lightmap atlas"
         texture.image = self.tie_lightmap_atlas
         texture.extension = "EXTEND"
         texture.location = (350.0, -100.0)
-        material.node_tree.links.new(
-            offset_uv.outputs["Vector"],
-            texture.inputs["Vector"],
-        )
+        material.node_tree.links.new(atlas_uv, texture.inputs["Vector"])
         multiply = material.node_tree.nodes.new("ShaderNodeMixRGB")
         multiply.name = "R3_TIE_Lightmap_Multiply"
         multiply.label = "R3 lit albedo x Tie lightmap"
@@ -1338,7 +1763,7 @@ class _MaterialFactory:
         directional_texture.extension = "EXTEND"
         directional_texture.location = (350.0, -275.0)
         material.node_tree.links.new(
-            offset_uv.outputs["Vector"],
+            atlas_uv,
             directional_texture.inputs["Vector"],
         )
         material["insomniac_directional_lightmap_image"] = (
@@ -1360,31 +1785,44 @@ class _MaterialFactory:
     ) -> bpy.types.NodeSocket:
         if self.lightmap_reference is None:
             return color_output
+        return self._multiply_lightmap_brightness(
+            material,
+            color_output,
+            self._object_lightmap_brightness(
+                material,
+                prefix="R3_TIE",
+                label="Per-instance lightmap scale / level reference",
+            ),
+            prefix="R3_TIE",
+        )
+
+    @staticmethod
+    def _object_lightmap_brightness(
+        material: bpy.types.Material,
+        *,
+        prefix: str,
+        label: str,
+    ) -> bpy.types.NodeSocket:
         attribute = material.node_tree.nodes.new("ShaderNodeAttribute")
-        attribute.name = "R3_TIE_Lightmap_Brightness"
-        attribute.label = "Per-instance lightmap scale / level reference"
+        attribute.name = f"{prefix}_Lightmap_Brightness"
+        attribute.label = label
         attribute.attribute_type = "OBJECT"
         attribute.attribute_name = _LIGHTMAP_BRIGHTNESS_ATTRIBUTE
-        # An object without a lightmap has no brightness, which reads as 0.
+        # An object without baked light has no brightness, which reads as 0.
         # It keeps the color as it is.
         missing = material.node_tree.nodes.new("ShaderNodeMath")
-        missing.name = "R3_TIE_Lightmap_Brightness_Missing"
+        missing.name = f"{prefix}_Lightmap_Brightness_Missing"
         missing.operation = "COMPARE"
         missing.inputs[1].default_value = 0.0
         missing.inputs[2].default_value = 0.0
         brightness = material.node_tree.nodes.new("ShaderNodeMath")
-        brightness.name = "R3_TIE_Lightmap_Brightness_Or_One"
+        brightness.name = f"{prefix}_Lightmap_Brightness_Or_One"
         brightness.operation = "ADD"
         links = material.node_tree.links
         links.new(attribute.outputs["Fac"], missing.inputs[0])
         links.new(attribute.outputs["Fac"], brightness.inputs[0])
         links.new(missing.outputs["Value"], brightness.inputs[1])
-        return self._multiply_lightmap_brightness(
-            material,
-            color_output,
-            brightness.outputs["Value"],
-            prefix="R3_TIE",
-        )
+        return brightness.outputs["Value"]
 
     @staticmethod
     def _multiply_lightmap_brightness(
@@ -1568,10 +2006,30 @@ class _MaterialFactory:
             f"0x{instance.lightmap_zone_tuid:016X}"
         )
         obj["insomniac_lightmap_atlas"] = self.tie_lightmap_atlas.name
+        if self.vector_lightmaps:
+            # The light tile has the brightness.
+            return
         brightness = self.lightmap_brightness(instance.lightmap_scale)
         if brightness is not None:
             # 0 would read as a missing value; see the material.
             obj[_LIGHTMAP_BRIGHTNESS_ATTRIBUTE] = max(brightness, 1e-4)
+
+    def apply_tie_light_tile(
+        self,
+        obj: bpy.types.Object,
+        instance: PlacedInstance,
+    ) -> None:
+        tile = self.tie_light_tiles.get(
+            (instance.asset_tuid, instance.instance_tuid)
+        )
+        if tile is None or self.tie_light_atlas is None:
+            return
+        scale_x, scale_y, offset_x, offset_y, brightness = tile
+        obj[_TIE_LIGHT_TILE_SCALE_ATTRIBUTE] = (scale_x, scale_y, 1.0)
+        obj[_TIE_LIGHT_TILE_OFFSET_ATTRIBUTE] = (offset_x, offset_y, 0.0)
+        obj["insomniac_light_atlas"] = self.tie_light_atlas.name
+        # 0 would read as a missing value; see the material.
+        obj[_LIGHTMAP_BRIGHTNESS_ATTRIBUTE] = max(brightness, 1e-4)
 
     @staticmethod
     def _disconnect_color_input(
@@ -4206,13 +4664,22 @@ def _static_asset_geometry_and_materials(
     *,
     variant_kind: str,
 ) -> tuple[list[MeshGeometry], list[bpy.types.Material]]:
+    layout = (
+        materials.tie_light_layouts.get(asset.tuid)
+        if variant_kind == "TIE"
+        else None
+    )
+    baked_light = layout is not None
     vertex_lit = any(mesh.colors is not None for mesh in asset.meshes)
     lightmappable = (
         variant_kind == "TIE"
         and materials.tie_lightmap_atlas is not None
         and any(mesh.secondary_uvs is not None for mesh in asset.meshes)
     )
-    if not (vertex_lit or lightmappable) or not asset.shader_tuids:
+    if (
+        not (vertex_lit or lightmappable or baked_light)
+        or not asset.shader_tuids
+    ):
         return (
             asset.meshes,
             [
@@ -4224,7 +4691,7 @@ def _static_asset_geometry_and_materials(
     blender_materials: list[bpy.types.Material] = []
     material_slots: dict[tuple[int, bool, bool], int] = {}
     geometries: list[MeshGeometry] = []
-    for mesh in asset.meshes:
+    for mesh_index, mesh in enumerate(asset.meshes):
         shader_index = (
             mesh.shader_index
             if 0 <= mesh.shader_index < len(asset.shader_tuids)
@@ -4247,9 +4714,20 @@ def _static_asset_geometry_and_materials(
                     variant_kind=variant_kind,
                     lightmapped=lightmapped,
                     vertex_colors=vertex_colors,
+                    baked_light=baked_light,
                 )
             )
-        geometries.append(replace(mesh, shader_index=material_slot))
+        geometries.append(
+            replace(
+                mesh,
+                shader_index=material_slot,
+                light_tile_uvs=(
+                    layout.corner_uvs[mesh_index]
+                    if layout is not None
+                    else None
+                ),
+            )
+        )
     return geometries, blender_materials
 
 
@@ -4397,6 +4875,7 @@ def _import_level_static_instances(
         obj["insomniac_zone_instance"] = True
         if asset_kind == "TIE":
             materials.apply_tie_lightmap_transform(obj, instance)
+            materials.apply_tie_light_tile(obj, instance)
 
 
 def _import_level_collision(
@@ -4642,6 +5121,7 @@ def import_level(
                 materials.lightmap_reference
             )
     if options.ties:
+        materials.prepare_tie_light_atlas(zones)
         materials.prepare_tie_lightmap_atlas(zones)
     if options.terrain:
         terrain_collection = _child_collection(collection, "Terrain")
@@ -4652,11 +5132,12 @@ def import_level(
             geometries: list[MeshGeometry] = []
             zone_materials: list[bpy.types.Material] = []
             material_variants: dict[
-                tuple[int, int | None, float | None, bool],
+                tuple[int, int | None, float | None, bool, bool],
                 int,
             ] = {}
             use_material_variants = bool(zone.shader_tuids) and any(
                 terrain.colors is not None
+                or terrain.light_colors is not None
                 or terrain.lightmap_index in zone.lightmaps
                 for terrain in zone.terrain_meshes
             )
@@ -4665,6 +5146,7 @@ def import_level(
                 if not 0 <= shader_index < len(zone.shader_tuids):
                     shader_index = 0
                 has_vertex_colors = terrain.colors is not None
+                has_baked_light = terrain.light_colors is not None
                 # Without lightmaps, the index must not split the materials.
                 lightmap_index = (
                     terrain.lightmap_index if imports_lightmaps else None
@@ -4685,6 +5167,7 @@ def import_level(
                         lightmap_index,
                         terrain.lightmap_scale,
                         has_vertex_colors,
+                        has_baked_light,
                     )
                     material_index = material_variants.get(variant_key)
                     if material_index is None:
@@ -4699,6 +5182,7 @@ def import_level(
                                 directional_lightmap,
                                 vertex_colors=has_vertex_colors,
                                 lightmap_scale=terrain.lightmap_scale,
+                                baked_light=has_baked_light,
                             )
                         )
                 else:
@@ -4711,6 +5195,11 @@ def import_level(
                         indices=terrain.indices,
                         secondary_uvs=terrain.secondary_uvs,
                         colors=terrain.colors,
+                        light_colors=(
+                            materials.relative_light(terrain.light_colors)
+                            if has_baked_light
+                            else None
+                        ),
                         uv_animation=terrain.uv_animation,
                     )
                 )
@@ -5492,6 +5981,8 @@ def _build_mesh(
     uv_parts: list[np.ndarray] = []
     secondary_uv_parts: list[np.ndarray] = []
     color_parts: list[np.ndarray] = []
+    light_color_parts: list[np.ndarray] = []
+    light_tile_uv_parts: list[np.ndarray] = []
     foliage_card_center_parts: list[np.ndarray] = []
     foliage_card_offset_parts: list[np.ndarray] = []
     foliage_normal_parts: list[np.ndarray] = []
@@ -5511,6 +6002,12 @@ def _build_mesh(
         item.secondary_uvs is not None for item in geometry_list
     )
     any_colors = any(item.colors is not None for item in geometry_list)
+    any_light_colors = any(
+        item.light_colors is not None for item in geometry_list
+    )
+    any_light_tile_uvs = any(
+        item.light_tile_uvs is not None for item in geometry_list
+    )
     any_foliage_card_centers = any(
         item.foliage_card_centers is not None for item in geometry_list
     )
@@ -5574,6 +6071,25 @@ def _build_mesh(
                     ),
                     dtype=np.float32,
                 )
+            )
+        if any_light_colors:
+            light_color_parts.append(
+                np.asarray(
+                    (
+                        geometry.light_colors
+                        if geometry.light_colors is not None
+                        else np.ones((len(positions), 3), dtype=np.float32)
+                    ),
+                    dtype=np.float32,
+                )
+            )
+        if any_light_tile_uvs:
+            light_tile_uv_parts.append(
+                (
+                    geometry.light_tile_uvs.reshape(-1, 3, 2)[valid]
+                    if geometry.light_tile_uvs is not None
+                    else np.zeros((len(triangles), 3, 2), dtype=np.float32)
+                ).reshape(-1, 2)
             )
         if any_foliage_card_centers:
             foliage_card_center_parts.append(
@@ -5791,6 +6307,22 @@ def _build_mesh(
             domain="POINT",
         )
         color_attribute.data.foreach_set("color", colors.reshape(-1))
+    if light_tile_uv_parts:
+        light_tile_uv_layer = mesh.uv_layers.new(name=_LIGHT_TILE_UV_MAP)
+        light_tile_uv_layer.uv.foreach_set(
+            "vector",
+            np.concatenate(light_tile_uv_parts).reshape(-1),
+        )
+    if light_color_parts:
+        attribute = mesh.attributes.new(
+            name=_BAKED_LIGHT_ATTRIBUTE,
+            type="FLOAT_VECTOR",
+            domain="POINT",
+        )
+        attribute.data.foreach_set(
+            "vector",
+            np.concatenate(light_color_parts).reshape(-1),
+        )
     if foliage_card_centers is not None:
         attribute = mesh.attributes.new(
             name="insomniac_foliage_center",

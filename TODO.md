@@ -173,15 +173,14 @@ The data for these is located. They are in the suggested order.
 
 - [x] R3 lightmap brightness scale (Tie placement `+0x64`, UFrag `+0x68`). See
   [Lightmap brightness](docs/formats/resistance_3.md#lightmap-brightness).
-- [ ] RFoM baked lightmaps (`0x5500`), with the lightmap UVs and light color of
-  terrain and Ties. Whether the three channels are light directions is not
-  proven. See
-  [Part 2 of the audit](docs/audit_2026-12-28.md#part-2-what-the-pc-recompilation-adds-for-resistance-fall-of-man).
+- [x] RFoM baked light of terrain and Ties: lightmaps (`0x5500`) and vertex light. See
+  [Baked light](docs/formats/resistance_fom.md#baked-light).
 - [ ] RFoM terrain normals (`+0x10`) and tangents (`+0x14`).
 - [ ] Second terrain material: R3 (UFrag `+0x52`, weighted by the vertex
   coverage) and RFoM (region `+0x4E`, whose blend mask is not proven).
-- [ ] Baked light per vertex on Ties without a lightmap: R3 (`+0x54`) and RFoM
-  (`+0x88`).
+- [ ] Baked light per vertex on R3 Ties without a lightmap (`+0x54`). The light tiles
+  made for RFoM can hold it.
+- [ ] Direction of RFoM's vertex light. The importer uses its brightness and color only.
 - [ ] R2 baked lightmaps, then R2 vertex light. The light alone turns some
   props black on one side.
 - [ ] TOD light-direction pool (`0x5410`) and lightmap light scales.

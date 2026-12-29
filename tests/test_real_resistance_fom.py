@@ -176,6 +176,85 @@ class RealResistanceFomDebugNameTests(unittest.TestCase):
 
 @unittest.skipUnless(REAL_SOURCE, "RFOM_LEVEL_SOURCE is not set")
 class RealResistanceFomTests(unittest.TestCase):
+    def test_level20_baked_light(self) -> None:
+        with GameSource.open(Path(REAL_SOURCE)) as source:
+            reader = ResistanceFomReader(source)
+            zone = reader.read_zones()[0]
+            self.assertEqual(len(reader.zone_lightmap_infos(0)), 1145)
+            self.assertEqual(len(zone.directional_lightmaps), 55)
+            self.assertTrue(
+                all(
+                    mesh.light_colors is not None
+                    for mesh in zone.terrain_meshes
+                )
+            )
+            self.assertEqual(
+                sum(
+                    mesh.lightmap_index is not None
+                    for mesh in zone.terrain_meshes
+                ),
+                1666,
+            )
+            lit = [
+                instance
+                for instance in zone.tie_instances
+                if instance.lightmap_index is not None
+            ]
+            self.assertEqual(len(lit), 2756)
+            self.assertEqual(
+                len({instance.lightmap_index for instance in lit}),
+                1088,
+            )
+            for instance in zone.tie_instances:
+                meshes = reader.read_tie(instance.asset_tuid).meshes
+                lights = reader.read_tie_instance_light(instance)
+                self.assertEqual(
+                    [light.shape for light in lights],
+                    [mesh.positions.shape for mesh in meshes],
+                )
+                for light in lights:
+                    self.assertTrue(np.isfinite(light).all())
+                    self.assertGreaterEqual(light.min(), 0.0)
+            self.assertEqual(reader.warnings, [])
+
+            scaled, unscaled = self._light_steps_between_regions(zone)
+            # Neighbors with different lightmaps only agree with the scales.
+            self.assertLess(np.median(scaled), 0.25)
+            self.assertGreater(np.median(unscaled), 2 * np.median(scaled))
+
+    @staticmethod
+    def _light_steps_between_regions(zone) -> tuple[np.ndarray, np.ndarray]:
+        """Compare the light of vertices that two terrain regions share.
+
+        Returns the differences in stops, with and without the scales.
+        """
+
+        shared: dict[tuple[int, ...], list[tuple]] = {}
+        for mesh in zone.terrain_meshes:
+            if mesh.lightmap_index is None or not mesh.lightmap_scale:
+                continue
+            blue = zone.directional_lightmaps[mesh.lightmap_index].rgba[..., 2]
+            size = np.asarray(blue.shape[::-1])
+            texels = np.clip(
+                np.floor(mesh.secondary_uvs * size).astype(int),
+                0,
+                size - 1,
+            )
+            light = blue[texels[:, 1], texels[:, 0]] / 255.0
+            for position, value in zip(mesh.positions, light):
+                if value > 0.0:
+                    shared.setdefault(
+                        tuple(np.rint(position * 1000).astype(int)),
+                        [],
+                    ).append((mesh.lightmap_index, mesh.lightmap_scale, value))
+        steps = [
+            (np.log2(a[1] * a[2] / (b[1] * b[2])), np.log2(a[2] / b[2]))
+            for vertices in shared.values()
+            for a, b in zip(vertices, vertices[1:])
+            if a[0] != b[0] and abs(np.log2(a[1] / b[1])) > 0.5
+        ]
+        return tuple(np.abs(np.asarray(steps)).T)
+
     def test_decodes_representative_level20_chains(self) -> None:
         with GameSource.open(Path(REAL_SOURCE)) as source:
             reader = ResistanceFomReader(source)

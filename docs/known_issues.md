@@ -31,17 +31,23 @@ and collision-only placed triangle geometry. The rare placed family does not
 correlate with the proven render placement tables, so its packed source index
 is preserved without assigning an unverified gameplay asset identity.
 The global ambient and two directional lights are imported as Sun lamps and
-a World, and environment cubemaps as World images. Directional lightmaps,
-light volumes, VFX, audio payloads, and renderable effect payloads are not
-decoded.
+a World, and environment cubemaps as World images. Light volumes, VFX, audio
+payloads, and renderable effect payloads are not decoded.
+
+Terrain and Ties have the game's baked light, from lightmaps with a light direction or
+from their vertices (see [Baked light](formats/resistance_fom.md#baked-light)). Its
+brightness is shown relative to the level's bright areas, because the game's exposure is
+not known. Very bright spots are limited to the full texture color. Mobys, Shrubs, and
+foliage have no baked light, so they can look too bright in dark places. Imports of a
+single Tie have none either, since the light belongs to a placement in a level. The result
+has not been compared with the running game.
 
 Tie and terrain vertices carry a painted light and a coverage. The importer
 multiplies the base color and emission by the light, and the material alpha by the
 coverage. Soot, grime, and terrain overlays (for example level20 material `0x16C`)
 then fade into the surface beneath them instead of ending in hard edges. Opaque
 materials ignore the coverage. The result has not been compared with the running
-game. Reflections are not darkened by the light. Since RFoM lightmaps are not decoded
-yet, the painted light is the only baked light on RFoM levels.
+game. Reflections are not darkened by the light.
 
 Additive materials (blend mode 2), such as lenses and the clear shells over
 character eyes, add their albedo to the image and fade by the vertex coverage.

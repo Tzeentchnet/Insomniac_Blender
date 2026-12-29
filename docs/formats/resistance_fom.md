@@ -146,7 +146,7 @@ Section `0x3400` contains `0x40`-byte Tie V1 headers:
 | `0x00` | `u32` | primitive table |
 | `0x08` | `u16` | primitive count |
 | `0x10` | `u32` | vertex-buffer byte offset |
-| `0x14` | `u32` | optional secondary UV stream offset |
+| `0x14` | `u32` | lightmap UV stream offset |
 | `0x18` | `u16` | authored Tie ID |
 | `0x20` | `vec3` | per-axis position scale, in yards |
 
@@ -157,7 +157,8 @@ the unconverted mesh at a scale of exactly `1.000`.
 Tie primitives have stride `0x20`. The material index is at `0x00`, index
 offset/count at `0x04`/`0x08`, vertex count at `0x0A`, and the local
 `0x14`-byte vertex index at `0x0C`. Geometry comes from
-`ps3levelverts.dat:0x9000` and `0x9100`.
+`ps3levelverts.dat:0x9000` and `0x9100`. The `u16` at `0x0E` and bit 0 of `0x10` are for
+the [baked light](#baked-light).
 
 ### Vertex light and coverage
 
@@ -263,11 +264,125 @@ does not carry a separate region transform, positions are baked as:
 ```
 
 The fourth value of the position, at `+0x06`, is the painted
-[vertex light and coverage](#vertex-light-and-coverage).
+[vertex light and coverage](#vertex-light-and-coverage). The material UV is at `+0x08`,
+and the [baked light](#baked-light) at `+0x0C` and `+0x18`. The packed normal at `+0x10`
+and tangent at `+0x14` are not imported.
 
 Section `0x9300` contains `0xC0`-byte Tie placements. A row-major 4x4 matrix
 begins at `0x00`; the Tie header pointer is at `0x8C`. Translation is
 converted from yards to meters.
+
+## Baked light
+
+A surface has a light vector and a light color. The game multiplies the texture by:
+
+```text
+color * scale * max(dot(normal, vector), 0)
+```
+
+Surfaces with a lightmap take the vector from it, and the others from their vertices. The
+color is always stored per vertex. ReLunacy published most of these fields. The numbers
+below are from all 41 levels of our disc.
+
+### Lightmaps
+
+Section `0x5500` contains `0x20`-byte records with the layout of the Texture V1 records:
+
+- The low two bits of `0x07` select the pixels. `1` is `ps3leveltexs.dat`, and `2` is
+  section `0x9950` of `ps3levelmain.dat`, with offsets from the start of the section.
+  1,369 of the 53,534 records use the second one.
+- The formats are `0x84` (4,227 records), `0x85` (16,155), and `0x86` (33,152).
+- The low half of the word at `0x10` is `0xAAB4` on every record. It tells the GPU to
+  swap green and blue. The importer skips records with another value.
+- The address word at `0x08` is `0x30303` on every record: UVs outside the map repeat its
+  edge.
+
+After the swap, the channels are a tangent-space vector:
+
+| Channel | Meaning |
+|---|---|
+| red | `X = 2 * red - 1` |
+| green | `Y = 1 - 2 * green`, inverted as in the normal maps |
+| blue | `Z`, from `0` to `1`: the light on a surface without a normal map |
+
+### Light colors
+
+Two bytes hold the parts of the luma that come from red and green:
+
+```text
+color = (b0 / 0.299, b1 / 0.587, (1 - b0 - b1) / 0.114)     with b0 and b1 divided by 255
+```
+
+The luma is therefore always `1`. The importer raises a negative blue to `0`.
+
+### Terrain
+
+| Location | Meaning |
+|---|---|
+| Region `u16 +0x62` | lightmap index, `0xFFFF` for none |
+| Region `f32 +0x74` | light scale |
+| Vertex half x 2 `+0x0C` | lightmap UV |
+| Vertex `u8` x 2 `+0x18` | light color |
+
+10,953 of 98,948 regions have no lightmap. Their vertices have the light vector in the
+three bytes at `+0x0C` instead. The third byte divided by 255 is `Z`.
+
+### Ties
+
+| Location | Meaning |
+|---|---|
+| Header `u32 +0x14` | start of the lightmap UVs in `0x9000`, one half x 2 per lightmapped vertex |
+| Primitive `u16 +0x0E` | number of lightmapped vertices before this primitive |
+| Primitive `u8 +0x10`, bit 0 | the primitive can use a lightmap |
+| Placement `u16 +0x80` | lightmap index, `0xFFFF` for none |
+| Placement `u32 +0x84` | light colors, 2 bytes per lightmapped vertex |
+| Placement `u32 +0x88` | light words, 4 bytes per other vertex |
+| Placement `f32 +0x98` | light scale of the primitives that can use a lightmap |
+| Placement `f32 +0x9C` | light scale of the others |
+
+Both streams are in `ps3leveltexs.dat`. A primitive with a lightmap reads the light colors
+from its `+0x0E` value on. The others read light words from their first vertex on, less
+the `+0x0E` value if the placement has a lightmap. A placement without one has light words
+for all its vertices. 72,043 placements have a lightmap and 50,834 do not.
+
+The first two bytes of a light word are the vector as 5, 5, and 6 bits, and the last two
+are the light color. `Z` is the low 6 bits of the second byte divided by 64.
+
+Many placements share a flat gray lightmap (1,354 on level20). It mostly appears on Ties
+where no primitive uses a lightmap. Where one does, the result is a light of 1.00 to 1.02,
+the game's neutral value.
+
+### Evidence
+
+We compared the light on both sides of 113,966 seams between surfaces with clearly
+different scales:
+
+- **Scale.** The brightness differs by a factor of 1.24 (median) with the scale, 1.64
+  without it, and 2.04 with shuffled scales. On most levels the best exponent is 0.95 to
+  1.05, so the scale is linear. Seven levels disagree or are unclear (21, 22, 40, 41,
+  52, 80, and 290). The scale applies to the length of the vector only. Our audit had
+  rejected `+0x74` because it scaled the raw red and green values too.
+- **Direction.** Where the surfaces have different tangents, the light directions are 17
+  degrees apart. Without inverting green it is 28 degrees, and 64 with shuffled pairs.
+- **Color.** The median difference is `0.000`, against `0.069` for shuffled pairs.
+- **Vertex light.** It agrees with lightmaps nearby: a factor of 1.32 on terrain, and 1.5
+  between Tie parts with and without a lightmap. Shuffled, it is 1.9 and 2.9.
+
+### Import
+
+- Terrain has the color and scale in the point attribute `InsomniacBakedLight`.
+- Ties share their meshes, so their vertex light is in an image, with a tile for each
+  placement. The UV map `LightTileUV` and two properties of the object select the tile.
+- The multiplication uses the stored values, as in the game. The material converts the
+  color for it and back.
+- We do not know the game's exposure. As for
+  [Resistance 3](resistance_3.md#lightmap-brightness), light is shown relative to the
+  level's bright areas, and the result is limited to `1`. The level root stores the
+  reference in `insomniac_lightmap_reference`.
+- The direction of vertex light is not used. It is applied as on a surface without a
+  normal map.
+
+None of this has been compared with the running game.
 
 ## Shrubs and foliage
 
@@ -489,7 +604,9 @@ kept as a channel-packed data channel. ReLunacy published this layout.
 
 - The family-3 `ps3levelcoll.dat` source table has not been correlated with a
   proven gameplay owner.
-- Directional lightmap textures in section `0x5500` are not imported.
+- Mobys, Shrubs, and foliage have no baked light in Blender, so they can look too bright
+  in dark places.
+- The direction of the baked light on vertices is not used.
 - The sky is not imported: RFoM's `0x8160`/`0x8170` shell records are
   `0x10` bytes, not Tools of Destruction's `0x20`, and are not decoded.
 - Light volumes, renderable VFX, audio payloads, and the opaque

@@ -1296,10 +1296,10 @@ class Resistance3Tests(unittest.TestCase):
             r3._lightmap_scale(parsed, 0, None, r3.tie_lightmap_scale_offset)
         )
 
-    def test_only_resistance_3_applies_lightmap_scales(self):
+    def test_only_proven_lightmap_scales_are_applied(self):
         for reader, applied in (
             (RatchetTodReader, False),
-            (ResistanceFomReader, False),
+            (ResistanceFomReader, True),
             (Resistance2Reader, False),
             (Resistance3Reader, True),
         ):

@@ -7,9 +7,13 @@ from pathlib import Path
 
 import numpy as np
 
-from insomniac_asset_io.core.errors import FormatError
+from insomniac_asset_io.core.errors import FormatError, MissingResourceError
 from insomniac_asset_io.core.source import GameSource
 from insomniac_asset_io.games.resistance_2.formats import AssetKind
+from insomniac_asset_io.games.resistance_fom.baked_light import (
+    decode_light_colors,
+    decode_light_words,
+)
 from insomniac_asset_io.games.resistance_fom.reader import (
     FOLIAGE_SHADER_TUID_BASE,
     ResistanceFomReader,
@@ -366,7 +370,244 @@ def _write_fixture(root: Path) -> None:
     (root / "ps3gameplay.dat").write_bytes(gameplay)
 
 
+# Light parts of each vertex: red and green shares of a luma of 1, as bytes.
+_LIGHT_PARTS = ((76, 150), (255, 0), (0, 255))
+_LIGHT_COLORS = decode_light_colors(np.asarray(_LIGHT_PARTS, dtype=np.uint8))
+
+
+def _add_baked_light(
+    root: Path,
+    *,
+    region_lightmap: int = 0xFFFF,
+    tie_lightmap: int = 0xFFFF,
+) -> None:
+    """Add two lightmaps, and vertex light to the Tie and the region.
+
+    The Tie gets a second primitive that does not use the lightmap.
+    """
+
+    main = bytearray((root / "ps3levelmain.dat").read_bytes())
+    struct.pack_into(">I", main, 0x08, 12)
+    struct.pack_into(">4I", main, 0xC0, 0x5500, len(main), 2, 0x20)
+    struct.pack_into(">4I", main, 0xD0, 0x9950, len(main) + 0x40, 1, 0x20)
+    for offset, format_code, location in ((0x100, 0x85, 1), (0x10, 0x86, 2)):
+        record = bytearray(0x20)
+        struct.pack_into(">IHBB", record, 0, offset, 1, format_code, location)
+        struct.pack_into(">3I", record, 0x08, 0x30303, 0, 0xAAB4)
+        struct.pack_into(">2H", record, 0x18, 4, 4)
+        main += record
+    # The second lightmap is one DXT1 block of a single color.
+    main += bytes(0x10) + struct.pack("<HHI", 0xF81F, 0xF81F, 0) + bytes(8)
+
+    struct.pack_into(">H", main, 0x482, region_lightmap)
+    struct.pack_into(">f", main, 0x494, 2.0)
+
+    struct.pack_into(">H", main, 0x2C8, 2)
+    struct.pack_into(">I", main, 0x2D4, 0x90)
+    # 3 vertices from the first one, then 3 more behind the lightmapped ones.
+    struct.pack_into(">HHIHHHHB", main, 0x900, 0, 0, 0, 3, 3, 0, 0, 1)
+    struct.pack_into(">HHIHHHHB", main, 0x920, 0, 0, 0, 3, 3, 3, 3, 0)
+    struct.pack_into(">H", main, 0x520, tie_lightmap)
+    struct.pack_into(">2I", main, 0x524, 0x90, 0xA0)
+    struct.pack_into(">2f", main, 0x538, 0.5, 4.0)
+    (root / "ps3levelmain.dat").write_bytes(main)
+
+    vertices = bytearray((root / "ps3levelverts.dat").read_bytes())
+    for index, parts in enumerate(_LIGHT_PARTS):
+        base = 0x13C + index * 0x1A
+        vertices[base + 0x18 : base + 0x1A] = bytes(parts)
+        if region_lightmap == 0xFFFF:
+            vertices[base + 0x0C : base + 0x0F] = bytes((128, 128, 51))
+        else:
+            struct.pack_into(">2e", vertices, base + 0x0C, index, 0.25)
+        struct.pack_into(">2e", vertices, 0x190 + index * 4, 0.5, index)
+    (root / "ps3levelverts.dat").write_bytes(vertices)
+
+    textures = bytearray((root / "ps3leveltexs.dat").read_bytes())
+    textures += bytes(0x140 - len(textures))
+    for index, parts in enumerate(_LIGHT_PARTS):
+        textures[0x90 + index * 2 : 0x92 + index * 2] = bytes(parts)
+        # Light words of the vertices, with an intensity of 16/64 and 48/64.
+        for first, intensity in ((0, 16), (3, 48)):
+            offset = 0xA0 + (first + index) * 4
+            textures[offset : offset + 4] = bytes((0, intensity, *parts))
+    textures[0x100:0x140] = bytes((255, 10, 20, 30)) * 16
+    (root / "ps3leveltexs.dat").write_bytes(textures)
+
+
 class ResistanceFomReaderTests(unittest.TestCase):
+    def test_decodes_light_colors_and_words(self) -> None:
+        colors = decode_light_colors(
+            np.asarray(((76, 150), (255, 0), (200, 100)), dtype=np.uint8)
+        )
+        luma = np.asarray((0.299, 0.587, 0.114))
+        np.testing.assert_allclose(colors[0], 1.0, atol=0.01)
+        np.testing.assert_allclose(colors[1], (1 / 0.299, 0.0, 0.0))
+        np.testing.assert_allclose(colors[:2] @ luma, 1.0, rtol=1e-5)
+        # No light is negative, even where the shares exceed 1.
+        self.assertEqual(colors[2, 2], 0.0)
+
+        # Only the low 6 bits of the second byte are the intensity.
+        words = np.asarray(((0xFF, 0xE0, 76, 150),), dtype=np.uint8)
+        np.testing.assert_allclose(
+            decode_light_words(words),
+            colors[:1] * 0.5,
+        )
+
+    def test_reads_lightmaps_as_light_vectors(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_fixture(root)
+            _add_baked_light(root, region_lightmap=0, tie_lightmap=1)
+            with GameSource.open(root) as source:
+                reader = ResistanceFomReader(source)
+                self.assertEqual(set(reader.zone_lightmap_infos(0)), {0, 1})
+                # The records swap green and blue.
+                local = reader.read_zone_lightmap(0, 0).rgba
+                self.assertEqual(local.shape, (4, 4, 4))
+                self.assertEqual(np.unique(local[..., 0]), 10)
+                self.assertEqual(np.unique(local[..., 1]), 30)
+                self.assertEqual(np.unique(local[..., 2]), 20)
+                # The second one is in the resident pixels of the main file.
+                resident = reader.read_zone_lightmap(0, 1).rgba
+                np.testing.assert_array_equal(
+                    np.unique(resident.reshape(-1, 4), axis=0),
+                    ((255, 255, 0, 255),),
+                )
+                with self.assertRaises(MissingResourceError):
+                    reader.read_zone_lightmap(0, 2)
+                self.assertEqual(reader.warnings, [])
+
+    def test_skips_lightmaps_with_unknown_records(self) -> None:
+        cases = (
+            (0x07, ">B", 0, "pixel location"),
+            (0x10, ">I", 0xAAE4, "channel order"),
+            (0x06, ">B", 0x99, "Lightmap 0 skipped"),
+        )
+        for offset, kind, value, message in cases:
+            with (
+                self.subTest(message=message),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                _write_fixture(root)
+                records = (root / "ps3levelmain.dat").stat().st_size
+                _add_baked_light(root, region_lightmap=0)
+                main = bytearray((root / "ps3levelmain.dat").read_bytes())
+                struct.pack_into(kind, main, records + offset, value)
+                (root / "ps3levelmain.dat").write_bytes(main)
+                with GameSource.open(root) as source:
+                    reader = ResistanceFomReader(source)
+                    zone = reader.read_zones()[0]
+                    self.assertEqual(set(reader.zone_lightmap_infos(0)), {1})
+                    self.assertIsNone(zone.terrain_meshes[0].lightmap_index)
+                    self.assertIsNone(zone.terrain_meshes[0].light_colors)
+                    self.assertEqual(len(reader.warnings), 1)
+                    self.assertIn(message, reader.warnings[0])
+
+    def test_reads_terrain_light(self) -> None:
+        for lightmap in (0, 0xFFFF):
+            with (
+                self.subTest(lightmap=lightmap),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                _write_fixture(root)
+                _add_baked_light(root, region_lightmap=lightmap)
+                with GameSource.open(root) as source:
+                    zone = ResistanceFomReader(source).read_zones()[0]
+                terrain = zone.terrain_meshes[0]
+                if lightmap == 0:
+                    self.assertEqual(terrain.lightmap_index, 0)
+                    self.assertEqual(terrain.lightmap_scale, 2.0)
+                    self.assertEqual(set(zone.directional_lightmaps), {0})
+                    self.assertEqual(zone.lightmaps, {})
+                    np.testing.assert_allclose(
+                        terrain.secondary_uvs,
+                        ((0.0, 0.25), (1.0, 0.25), (2.0, 0.25)),
+                    )
+                    np.testing.assert_allclose(
+                        terrain.light_colors,
+                        _LIGHT_COLORS * 2.0,
+                    )
+                else:
+                    # The light vector's last byte is the intensity: 51/255.
+                    self.assertIsNone(terrain.lightmap_index)
+                    self.assertIsNone(terrain.secondary_uvs)
+                    self.assertEqual(zone.directional_lightmaps, {})
+                    np.testing.assert_allclose(
+                        terrain.light_colors,
+                        _LIGHT_COLORS * 2.0 * 0.2,
+                        rtol=1e-6,
+                    )
+
+    def test_reads_tie_light_of_each_placement(self) -> None:
+        # Light of the two primitives: the first one's part of the lightmap
+        # scale, then the vertex light's intensity and scale.
+        cases = (
+            (1, (0.5, 0.25 * 4.0)),
+            # Without a lightmap, all vertices have light words.
+            (0xFFFF, (0.25 * 0.5, 0.75 * 4.0)),
+        )
+        for lightmap, factors in cases:
+            with (
+                self.subTest(lightmap=lightmap),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                _write_fixture(root)
+                _add_baked_light(root, tie_lightmap=lightmap)
+                with GameSource.open(root) as source:
+                    reader = ResistanceFomReader(source)
+                    meshes = reader.read_tie(0x2C0).meshes
+                    instance = reader.read_zones()[0].tie_instances[0]
+                    lights = reader.read_tie_instance_light(instance)
+                np.testing.assert_allclose(
+                    meshes[0].secondary_uvs,
+                    ((0.5, 0.0), (0.5, 1.0), (0.5, 2.0)),
+                )
+                self.assertIsNone(meshes[1].secondary_uvs)
+                self.assertEqual(len(lights), 2)
+                for light, factor in zip(lights, factors):
+                    np.testing.assert_allclose(
+                        light,
+                        _LIGHT_COLORS * factor,
+                        rtol=1e-6,
+                    )
+                if lightmap == 1:
+                    self.assertEqual(instance.lightmap_index, 1)
+                    self.assertEqual(instance.lightmap_zone_tuid, 0)
+                    self.assertEqual(instance.lightmap_scale, 0.5)
+                else:
+                    self.assertIsNone(instance.lightmap_index)
+                    self.assertIsNone(instance.lightmap_zone_tuid)
+                    self.assertIsNone(instance.lightmap_scale)
+
+    def test_rejects_malformed_tie_light(self) -> None:
+        cases = (
+            (0x524, ">I", 0, "outside the resource"),
+            (0x528, ">I", 0x13C, "outside the resource"),
+            (0x92E, ">H", 4, "outside the resource"),
+            (0x538, ">f", float("nan"), "invalid light scale"),
+            (0x53C, ">f", -1.0, "invalid light scale"),
+        )
+        for offset, kind, value, message in cases:
+            with (
+                self.subTest(offset=hex(offset)),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                _write_fixture(root)
+                _add_baked_light(root, tie_lightmap=1)
+                main = bytearray((root / "ps3levelmain.dat").read_bytes())
+                struct.pack_into(kind, main, offset, value)
+                (root / "ps3levelmain.dat").write_bytes(main)
+                with GameSource.open(root) as source:
+                    reader = ResistanceFomReader(source)
+                    instance = reader.read_zones()[0].tie_instances[0]
+                    with self.assertRaisesRegex(FormatError, message):
+                        reader.read_tie_instance_light(instance)
+
     def test_decodes_v1_level_asset_chains(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
