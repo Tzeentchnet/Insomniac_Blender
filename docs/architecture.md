@@ -215,6 +215,12 @@ are non-color data. Blender 5.2 creates these datablocks with `is_data=True`
 so their colorspace is correct before pixel upload. Authored lookup paths and
 the active reader's level-local scope participate in image reuse, preventing
 equal 32-bit IDs from aliasing unrelated textures.
+
+A material records how it was built: its mode, the importer fingerprint, and a
+checksum of the shader definition. Importing the shader again keeps a material
+with the same record as it is. Any other material of that name is reset and
+rebuilt, including one that was built without textures or with warnings. An
+import without materials never changes an existing one.
 Packed blue gates the corresponding diffuse color into emission for both
 games, preserving authored hues while suppressing all-zero masks.
 
@@ -396,12 +402,15 @@ together in one level file.
 
 Generation occurs in a staging directory. A commit first backs up every
 replaced or deleted path, installs the generated files, rewritten manifests,
-and rebuilt catalog, and only then deletes the backup. Any exception restores
-the prior files. Catalog UUIDs are deterministic; catalogs are reconstructed
+and rebuilt catalog, and only then deletes the backup. A journal beside the
+backups lists every affected path before the first one moves. An exception, a
+crashed worker, or quitting Blender during the commit therefore restores the
+prior files. If that fails, for example because a file is open elsewhere, the
+staging directory stays and the error names it. Catalog UUIDs are deterministic; catalogs are reconstructed
 from committed manifests so stale generated categories disappear, while
 paths outside the supported game namespaces are preserved. The main Blender
-process only registers the generated library in Append mode and is never used
-as generation scratch space.
+process only registers the generated library, in Append mode the first time,
+and is never used as generation scratch space.
 
 No source-derived game asset is part of the extension package. The default
 library registration points at the user's local cache and remains empty until

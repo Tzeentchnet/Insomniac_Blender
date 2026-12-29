@@ -11,7 +11,7 @@ from typing import Callable, Iterable
 from ..core.errors import InsomniacError, MissingResourceError
 from ..core.iso import game_level_cache_root
 from ..core.source import GameSource
-from .registry import get_game_adapter
+from .registry import GameAdapter, get_game_adapter
 from .resistance_2.formats import AssetKind
 
 CATALOG_SCHEMA_VERSION = 1
@@ -334,14 +334,60 @@ def load_catalog(
         raise MissingResourceError(
             f"{adapter.label} import catalog was not found: {path}"
         )
-    stat = path.stat()
-    return _load_catalog_cached(
-        str(path.resolve()),
-        stat.st_mtime_ns,
-        stat.st_size,
-        adapter.id,
-        adapter.label,
-    )
+    try:
+        return _load_catalog_file(path, adapter)
+    except InsomniacError as exc:
+        if path != local:
+            raise
+        raise InsomniacError(
+            f"{exc}. Regenerate the import catalog or delete this file"
+        ) from exc
+
+
+def load_catalog_or_fallback(
+    cache_directory: str | Path,
+    game_id: str,
+    *,
+    source_path: str | Path | None = None,
+) -> tuple[GameCatalog, str]:
+    """Return a catalog to browse, and why the expected one was not usable."""
+
+    try:
+        return (
+            load_catalog(cache_directory, game_id, source_path=source_path),
+            "",
+        )
+    except InsomniacError as exc:
+        adapter = get_game_adapter(game_id)
+        if adapter.create_source_catalog is not None:
+            if source_path is None:
+                raise
+            return adapter.create_source_catalog(None), str(exc)
+        if not local_catalog_path(cache_directory, game_id).is_file():
+            raise
+        return (
+            _load_catalog_file(bundled_catalog_path(game_id), adapter),
+            str(exc),
+        )
+
+
+def _load_catalog_file(path: Path, adapter: GameAdapter) -> GameCatalog:
+    try:
+        stat = path.stat()
+        result = _load_catalog_cached(
+            str(path.resolve()),
+            stat.st_mtime_ns,
+            stat.st_size,
+            adapter.id,
+            adapter.label,
+        )
+    except OSError as exc:
+        raise InsomniacError(
+            f"Could not read import catalog {path}: {exc}"
+        ) from exc
+    if isinstance(result, str):
+        raise InsomniacError(result)
+    return result
 
 
 @lru_cache(maxsize=8)
@@ -351,13 +397,34 @@ def _load_catalog_cached(
     _size: int,
     game_id: str,
     game_label: str,
-) -> GameCatalog:
+) -> GameCatalog | str:
+    """Parse a catalog, or return why its content is not usable.
+
+    The sidebar asks again on every redraw, so a damaged file is remembered
+    too. A file that could not be opened raises, and is tried again.
+    """
+
     path = Path(path_text)
+    content = path.read_bytes()
+    try:
+        return _parse_catalog(path, content, game_id, game_label)
+    except InsomniacError as exc:
+        return str(exc)
+
+
+def _parse_catalog(
+    path: Path,
+    content: bytes,
+    game_id: str,
+    game_label: str,
+) -> GameCatalog:
     adapter = get_game_adapter(game_id)
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        payload = json.loads(content.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise InsomniacError(f"Could not read import catalog {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise InsomniacError(f"{path}: import catalog must be an object")
     if payload.get("schema_version") != CATALOG_SCHEMA_VERSION:
         raise InsomniacError(
             f"{path}: unsupported catalog schema "

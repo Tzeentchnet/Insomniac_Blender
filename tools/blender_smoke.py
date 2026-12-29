@@ -209,7 +209,7 @@ def _validate_catalog(args: argparse.Namespace) -> dict[str, Any]:
         preferences.resistance_2_iso_path = str(args.iso.resolve())
     settings = _settings()
     module = sys.modules[type(settings).__module__]
-    catalog = module.load_catalog(module._cache_directory(bpy.context))
+    catalog = module._catalog(None, bpy.context)
     module.ensure_asset_selection(settings, bpy.context)
     module.clear_asset_filters(settings)
     module._build_asset_items.cache_clear()

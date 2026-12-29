@@ -410,7 +410,13 @@ def _decode_lod_mesh_entries(
             )
             for mesh_index in range(mesh_count)
         )
-    return tuple(entries)
+    # Detail levels count from the most detailed one that has meshes, so a
+    # model whose first level is empty still has a default geometry.
+    first_level = min((entry[0] for entry in entries), default=0)
+    return tuple(
+        (lod_level - first_level, stream_index, mesh_offset)
+        for lod_level, stream_index, mesh_offset in entries
+    )
 
 
 def _decode_bone_palette(

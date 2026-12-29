@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
+from insomniac_asset_io.core import iso as iso_module
 from insomniac_asset_io.core.errors import InsomniacError
 from insomniac_asset_io.core.iso import (
     extract_game_iso_member,
@@ -467,7 +468,7 @@ class Resistance2IsoTests(unittest.TestCase):
             )
             with (
                 mock.patch(
-                    "insomniac_asset_io.core.iso.shutil.which",
+                    "insomniac_asset_io.core.iso._tar_executable",
                     return_value="tar",
                 ),
                 mock.patch(
@@ -1062,6 +1063,126 @@ class Resistance2IsoTests(unittest.TestCase):
 
         self.assertEqual(levels, ("lobby",))
         self.assertEqual(actual, expected)
+
+    def test_unwritable_output_is_not_retried_with_tar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            iso = root / "game.iso"
+            _minimal_game_iso(iso)
+            output = root / "out" / "level.bin"
+            # A folder in the way fails like a file that another program holds.
+            output.mkdir(parents=True)
+            with (
+                mock.patch.object(iso_module.subprocess, "run") as run,
+                self.assertRaisesRegex(InsomniacError, "Could not write"),
+            ):
+                extract_game_iso_member(
+                    iso,
+                    (
+                        "PS3_GAME/USRDIR/packed/levels/lobby/"
+                        "level_cached.psarc"
+                    ),
+                    output,
+                    game_label="Test Game",
+                )
+            leftovers = [
+                path.name for path in output.parent.iterdir() if path != output
+            ]
+
+        run.assert_not_called()
+        self.assertEqual(leftovers, [])
+
+    def test_tar_timeout_is_reported_with_the_reader_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            iso = Path(temporary) / "game.iso"
+            iso.write_bytes(b"not an image")
+            with (
+                mock.patch.object(
+                    iso_module,
+                    "_tar_executable",
+                    return_value="tar",
+                ),
+                mock.patch.object(
+                    iso_module.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired("tar", 1),
+                ),
+            ):
+                with self.assertRaisesRegex(InsomniacError, "tar did not"):
+                    list_resistance_2_levels(iso)
+                with self.assertRaisesRegex(InsomniacError, "tar did not"):
+                    extract_game_iso_member(
+                        iso,
+                        "PS3_GAME/PARAM.SFO",
+                        Path(temporary) / "PARAM.SFO",
+                        game_label="Test Game",
+                    )
+
+    @unittest.skipUnless(os.name == "nt", "Windows ships its own tar")
+    def test_windows_uses_only_the_system_tar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tar.exe").write_bytes(b"")
+            environment = {"PATH": str(root), "SystemRoot": str(root)}
+            with mock.patch.dict(os.environ, environment):
+                with self.assertRaisesRegex(InsomniacError, "No tar"):
+                    iso_module._tar_executable()
+                system_tar = root / "System32" / "tar.exe"
+                system_tar.parent.mkdir()
+                system_tar.write_bytes(b"")
+                self.assertEqual(
+                    iso_module._tar_executable(),
+                    str(system_tar),
+                )
+
+    def test_extraction_removes_only_abandoned_partial_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            iso = root / "game.iso"
+            iso.touch()
+            level = root / "cache" / "resistance_2" / "lobby"
+            level.mkdir(parents=True)
+            abandoned = level / ".level_cached.psarc.ab3_xy9z.tmp"
+            running = level / ".level_cached.psarc.cd4_xy9z.tmp"
+            unrelated = level / ".notes.tmp"
+            for path in (abandoned, running, unrelated):
+                path.write_bytes(b"partial")
+            day_ago = running.stat().st_mtime - 24 * 60 * 60
+            os.utime(abandoned, (day_ago, day_ago))
+            os.utime(unrelated, (day_ago, day_ago))
+
+            def extract_members(_iso, outputs, *, game_label):
+                for path in outputs.values():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"level")
+
+            with mock.patch.object(
+                iso_module,
+                "extract_game_iso_members",
+                side_effect=extract_members,
+            ):
+                prepare_resistance_2_level(iso, "lobby", root / "cache")
+
+            self.assertFalse(abandoned.exists())
+            self.assertTrue(running.exists())
+            self.assertTrue(unrelated.exists())
+
+    def test_rejects_an_oversized_directory_before_reading_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            iso = Path(temporary) / "game.iso"
+            _minimal_game_iso(iso)
+            with (
+                mock.patch.object(iso_module, "_MAX_DIRECTORY_SIZE", 1024),
+                mock.patch.object(
+                    iso_module._Iso9660Image,
+                    "_read_extents",
+                ) as read,
+                self.assertRaisesRegex(InsomniacError, "limit is 1024"),
+                iso_module._Iso9660Image(iso),
+            ):
+                pass
+
+        read.assert_not_called()
 
     def test_extracts_selected_level_from_multi_extent_container_psarc(self):
         resources = {

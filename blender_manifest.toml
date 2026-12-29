@@ -17,11 +17,7 @@ files = "Read game archives and write extraction and Asset Browser caches"
 [build]
 paths_exclude_pattern = [
   "__pycache__/",
-  "/.git/",
-  "/.gitignore",
-  "/.github/",
-  "/.pytest_cache/",
-  "/.ruff_cache/",
+  ".*",
   "/tests/",
   "/tools/",
   "/dist/",

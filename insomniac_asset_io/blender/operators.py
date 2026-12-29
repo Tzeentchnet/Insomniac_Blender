@@ -1198,9 +1198,10 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
     )
     bl_options = {"REGISTER"}
 
+    # Only one job runs at a time. Its state is on the class so that disabling
+    # the extension can stop it; Blender frees the operator without cancel().
     _active_job = None
-    _asset_cache_job = None
-    _asset_cache_timer = None
+    _active_timer = None
 
     @classmethod
     def poll(cls, _context):
@@ -1235,7 +1236,7 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
             return {"CANCELLED"}
 
         try:
-            self._asset_cache_job = start_asset_cache_worker(
+            job = start_asset_cache_worker(
                 game_id=adapter.id,
                 iso_path=bpy.path.abspath(configured_iso),
                 level_name=preferences.asset_cache_level,
@@ -1268,9 +1269,9 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
             self.report({"ERROR"}, f"Unexpected asset cache error: {exc}")
             return {"CANCELLED"}
 
-        type(self)._active_job = self._asset_cache_job
+        type(self)._active_job = job
         window_manager = context.window_manager
-        self._asset_cache_timer = window_manager.event_timer_add(
+        type(self)._active_timer = window_manager.event_timer_add(
             0.25,
             window=context.window,
         )
@@ -1285,7 +1286,7 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        job = self._asset_cache_job
+        job = self._active_job
         if job is None:
             self._finish_modal(context)
             self.report(
@@ -1345,6 +1346,7 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
                 bpy.path.abspath(
                     preferences.asset_cache_directory
                 ),
+                enable=True,
             )
         except Exception as exc:
             LOGGER.exception("Could not register generated asset library")
@@ -1374,15 +1376,22 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
         return {"FINISHED"}
 
     def cancel(self, context):
-        job = self._asset_cache_job
-        if job is not None:
-            try:
-                job.cancel(force=True)
-            except Exception:
-                LOGGER.exception(
-                    "Could not stop Asset Browser cache job during cleanup"
-                )
-        self._finish_modal(context)
+        self.stop_active_job(context)
+
+    @classmethod
+    def stop_active_job(cls, context) -> None:
+        """Stop a running worker without waiting for its result."""
+
+        job = cls._active_job
+        if job is None:
+            return
+        try:
+            job.cancel(force=True)
+        except Exception:
+            LOGGER.exception(
+                "Could not stop Asset Browser cache job during cleanup"
+            )
+        cls._finish_modal(context)
 
     @staticmethod
     def _abandon_job(job) -> None:
@@ -1413,19 +1422,17 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
         if context.workspace is not None:
             context.workspace.status_text_set(message)
 
-    def _finish_modal(self, context) -> None:
-        if self._asset_cache_timer is not None:
-            context.window_manager.event_timer_remove(
-                self._asset_cache_timer
-            )
-            self._asset_cache_timer = None
+    @classmethod
+    def _finish_modal(cls, context) -> None:
+        if cls._active_timer is not None:
+            context.window_manager.event_timer_remove(cls._active_timer)
+            cls._active_timer = None
         context.window_manager.progress_end()
         if context.workspace is not None:
             context.workspace.status_text_set(None)
         if context.window is not None:
             context.window.cursor_set("DEFAULT")
-        type(self)._active_job = None
-        self._asset_cache_job = None
+        cls._active_job = None
 
 
 class INSOMNIAC_OT_register_asset_library(bpy.types.Operator):
@@ -1445,6 +1452,7 @@ class INSOMNIAC_OT_register_asset_library(bpy.types.Operator):
             library = ensure_asset_library_registered(
                 context,
                 bpy.path.abspath(preferences.asset_cache_directory),
+                enable=True,
             )
             self.report(
                 {"INFO"},

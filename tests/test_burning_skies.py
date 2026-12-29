@@ -1549,6 +1549,18 @@ class BurningSkiesFormatTests(unittest.TestCase):
             [0, 1, 1, 0],
         )
 
+    def test_counts_lods_from_the_first_level_with_meshes(self):
+        model = decode_smf(
+            _model_resource(
+                material_names=("00000000_11111111_22222222_33333333",),
+                lod_material_indices=((0,), (0,), ()),
+            ),
+            label="models/TestEmptyFirstLod.smf",
+        )
+
+        self.assertEqual([mesh.lod_level for mesh in model.meshes], [0, 1])
+        self.assertGreater(model.bounding_sphere[3], 0.0)
+
     def test_rejects_out_of_range_model_index(self):
         data = bytearray(_model_resource())
         index_offset = DATA_BASE + 0x300 + 0x10 + 0x90

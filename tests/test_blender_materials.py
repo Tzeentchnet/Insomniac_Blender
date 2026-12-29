@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -24,8 +25,10 @@ if bpy is not None:
     from insomniac_asset_io.blender.importer import (
         _MaterialFactory,
         _static_asset_geometry_and_materials,
+        _uv_animated_material,
         import_materials,
     )
+    from insomniac_asset_io.core.errors import InsomniacError
     from insomniac_asset_io.games.resistance_2.formats import (
         DecodedTexture,
         MeshGeometry,
@@ -33,6 +36,7 @@ if bpy is not None:
         ShaderInfo,
         TextureInfo,
         TieAsset,
+        UvAnimation,
         Zone,
     )
     from insomniac_asset_io.games.resistance_3.reader import (
@@ -1059,6 +1063,156 @@ class BlenderMaterialTests(unittest.TestCase):
                     reason,
                 )
                 self.assertFalse(detail.outputs["Color"].is_linked)
+
+    def test_importing_again_keeps_the_material_and_its_edits(self) -> None:
+        shader, textures = self._detail_fixture(0x820)
+        reader = _MaterialReader("RESISTANCE_3", shader, textures)
+        first = _MaterialFactory(reader, True, [])
+        material = first.material(shader.tuid)
+        note = material.node_tree.nodes.new("NodeFrame")
+        note.label = "added by the user"
+        principled = material.node_tree.nodes["Principled BSDF"]
+        principled.inputs["Roughness"].default_value = 0.125
+        node_names = [node.name for node in material.node_tree.nodes]
+        reader.texture_reads.clear()
+
+        for enabled in (True, False):
+            with self.subTest(materials=enabled):
+                again = _MaterialFactory(reader, enabled, [])
+                self.assertIs(again.material(shader.tuid), material)
+                self.assertEqual(
+                    [node.name for node in material.node_tree.nodes],
+                    node_names,
+                )
+                self.assertAlmostEqual(
+                    principled.inputs["Roughness"].default_value,
+                    0.125,
+                )
+                if enabled:
+                    self.assertEqual(again.images, first.images)
+        self.assertEqual(reader.texture_reads, [])
+
+    def test_changed_import_rebuilds_the_material_from_scratch(self) -> None:
+        shader, textures = self._detail_fixture(0x830)
+        reader = _MaterialReader("RESISTANCE_3", shader, textures)
+
+        def build(enabled=True, warnings=None, **options):
+            return _MaterialFactory(
+                reader,
+                enabled,
+                [] if warnings is None else warnings,
+                **options,
+            ).material(shader.tuid)
+
+        def describe(material):
+            tree = material.node_tree
+            return (
+                sorted(node.name for node in tree.nodes),
+                sorted(
+                    (
+                        link.from_node.name,
+                        link.from_socket.identifier,
+                        link.to_node.name,
+                        link.to_socket.identifier,
+                    )
+                    for link in tree.links
+                ),
+                sorted(material.keys()),
+                material["insomniac_material_build"],
+            )
+
+        def fresh(**options):
+            for material in tuple(bpy.data.materials):
+                bpy.data.materials.remove(material)
+            return describe(build(**options))
+
+        standard = fresh()
+        enhanced = fresh(cycles_materials=True)
+        self.assertNotEqual(standard, enhanced)
+
+        def older_version():
+            material = build()
+            material["insomniac_material_build"] = "R3_STANDARD:older"
+            material["insomniac_retired_property"] = True
+
+        def missing_texture():
+            saved = dict(textures)
+            for image in tuple(bpy.data.images):
+                bpy.data.images.remove(image)
+            reader.read_texture = mock.Mock(
+                side_effect=InsomniacError("synthetic missing texture"),
+            )
+            try:
+                warnings: list[str] = []
+                build(warnings=warnings)
+                self.assertTrue(warnings)
+            finally:
+                del reader.read_texture
+            self.assertEqual(textures, saved)
+
+        for label, previous in (
+            ("without textures", lambda: build(enabled=False)),
+            ("other mode", lambda: build(cycles_materials=True)),
+            ("older version", older_version),
+            ("missing texture", missing_texture),
+        ):
+            with self.subTest(previous=label):
+                for material in tuple(bpy.data.materials):
+                    bpy.data.materials.remove(material)
+                previous()
+                self.assertEqual(describe(build()), standard)
+                self.assertEqual(len(bpy.data.materials), 1)
+
+    def test_unreadable_shader_does_not_replace_a_built_material(self) -> None:
+        shader, textures = self._detail_fixture(0x840)
+        reader = _MaterialReader("RESISTANCE_3", shader, textures)
+        material = _MaterialFactory(reader, True, []).material(shader.tuid)
+        node_count = len(material.node_tree.nodes)
+        reader.read_shader = mock.Mock(
+            side_effect=InsomniacError("synthetic missing shader"),
+        )
+        warnings: list[str] = []
+
+        again = _MaterialFactory(reader, True, warnings).material(shader.tuid)
+
+        self.assertIs(again, material)
+        self.assertEqual(len(material.node_tree.nodes), node_count)
+        self.assertEqual(len(warnings), 1)
+
+    def test_animated_uv_variant_follows_a_rebuilt_material(self) -> None:
+        shader, textures = self._detail_fixture(0x850)
+        reader = _MaterialReader("RESISTANCE_3", shader, textures)
+        animation = UvAnimation(scroll_u=0.5, scroll_v=0.0, rotation=0.0)
+
+        def variant(enabled: bool) -> bpy.types.Material:
+            material = _MaterialFactory(reader, enabled, []).material(
+                shader.tuid
+            )
+            return _uv_animated_material(material, animation)
+
+        def image_nodes(material: bpy.types.Material) -> int:
+            return sum(
+                node.bl_idname == "ShaderNodeTexImage"
+                for node in material.node_tree.nodes
+            )
+
+        plain = variant(enabled=False)
+        self.assertEqual(image_nodes(plain), 0)
+        textured = variant(enabled=True)
+        self.assertGreater(image_nodes(textured), 0)
+        self.assertIs(variant(enabled=True), textured)
+        self.assertIsNot(
+            _uv_animated_material(
+                bpy.data.materials[textured.name.split("_UVAnim")[0]],
+                replace(animation, scroll_u=0.25),
+            ),
+            textured,
+        )
+
+        # Deleting a variant, as undo also does, must not break the next one.
+        name = textured.name
+        bpy.data.materials.remove(textured)
+        self.assertEqual(variant(enabled=True).name, name)
 
     def test_burning_skies_connects_dedicated_specular_data(self) -> None:
         texture_id = 0x750

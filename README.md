@@ -332,7 +332,8 @@ instead of substituting render geometry.
 
 The ISO source path uses a bounded internal ISO9660 reader, with a
 libarchive-compatible `tar` executable as a fallback for other valid image
-variants. This handles Resistance 3's hybrid image and duplicated layer files
+variants. On Windows that is always the `tar.exe` that comes with the system.
+This handles Resistance 3's hybrid image and duplicated layer files
 without mounting the disc. Configure each game's default ISO in Add-on
 Preferences or select an ISO as the optional sidebar source override, then use
 the catalog selectors. The sidebar source also accepts a directory containing
@@ -420,8 +421,9 @@ press **Esc** to cancel before the short final commit begins. Each Moby, Tie,
 and supported Shrub or Foliage model becomes a marked Collection asset in a
 compressed `.blend`. Verified shaders become standalone Material assets. When
 animation caching is enabled, each decoded clip is also marked as an Action
-under an `Animations/<Moby>` catalog. The library uses Blender's **Append**
-import mode.
+under an `Animations/<Moby>` catalog. The library starts in Blender's
+**Append** import mode. Later changes to its settings in Blender's Preferences
+are kept.
 
 R2 and R3 TUIDs are game-global, so each logical model or Material is stored
 once under a game-wide catalog and reused by every subsequently generated

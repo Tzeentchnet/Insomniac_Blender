@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import colorsys
+import itertools
 import json
 import logging
 import math
@@ -58,9 +59,11 @@ from ..games.resistance_2.materials import (
     reconstruct_normal_map,
 )
 from ..games.resistance_2.reader import Resistance2Reader
+from .fingerprint import importer_fingerprint
 
 LOGGER = logging.getLogger(__name__)
 
+_MATERIAL_BUILD_KEY = "insomniac_material_build"
 _IMAGE_HAS_ALPHA_KEY = "insomniac_has_alpha"
 _LINEAR_INTERPOLATION = (
     bpy.types.Keyframe.bl_rna.properties["interpolation"]
@@ -188,6 +191,26 @@ class _CombinedMesh:
     mesh: bpy.types.Mesh
     bone_indices: np.ndarray | None
     bone_weights: np.ndarray | None
+
+
+def _reset_material(material: bpy.types.Material) -> None:
+    """Return a material to the state in which Blender creates one."""
+
+    for key in list(material.keys()):
+        if key.startswith("insomniac_"):
+            del material[key]
+    material.surface_render_method = "DITHERED"
+    material.alpha_threshold = 0.5
+    material.use_nodes = True
+    tree = material.node_tree
+    tree.nodes.clear()
+    principled = tree.nodes.new("ShaderNodeBsdfPrincipled")
+    principled.name = "Principled BSDF"
+    principled.location = (-200.0, 100.0)
+    output = tree.nodes.new("ShaderNodeOutputMaterial")
+    output.name = "Material Output"
+    output.location = (200.0, 100.0)
+    tree.links.new(principled.outputs["BSDF"], output.inputs["Surface"])
 
 
 class _MaterialFactory:
@@ -686,8 +709,44 @@ class _MaterialFactory:
             )
             if part
         )
-        material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
-        material.use_nodes = True
+        mode = (
+            "ENHANCED"
+            if self.cycles_materials
+            else (
+                f"{_reader_asset_prefix(self.reader)}_STANDARD"
+                if self.surface_material_channels
+                else "STANDARD"
+            )
+        )
+        previous_warnings = len(self.warnings)
+        shader: ShaderInfo | None = None
+        build = "UNTEXTURED"
+        if self.enabled:
+            try:
+                shader = self.reader.read_shader(shader_tuid)
+            except InsomniacError as exc:
+                self._warn(
+                    f"Shader 0x{shader_tuid:016X} metadata fallback: {exc}"
+                )
+            else:
+                definition = zlib.crc32(repr(shader).encode("utf-8"))
+                build = (
+                    f"{mode}:{importer_fingerprint()[:16]}:{definition:08X}"
+                )
+        # The library part of the key leaves out materials that are linked
+        # from another file, which cannot be changed here.
+        material = bpy.data.materials.get((name, None))
+        if material is None:
+            material = bpy.data.materials.new(name)
+            material.use_nodes = True
+        elif shader is None or material.get(_MATERIAL_BUILD_KEY) == build:
+            # Keep it as it is, with any changes the user made since.
+            if shader is not None:
+                self._adopt_images(material)
+            self.materials[shader_tuid] = material
+            return material
+        else:
+            _reset_material(material)
         material["insomniac_game"] = _reader_game_id(self.reader)
         if scope:
             material["insomniac_asset_scope"] = scope
@@ -698,83 +757,88 @@ class _MaterialFactory:
         if principled is not None:
             principled.inputs["Base Color"].default_value = (*color, 1.0)
 
-        if self.enabled:
-            try:
-                shader = self.reader.read_shader(shader_tuid)
-            except InsomniacError as exc:
-                self._warn(
-                    f"Shader 0x{shader_tuid:016X} metadata fallback: {exc}"
+        if shader is not None:
+            self._store_shader_metadata(material, shader)
+            if principled is not None:
+                self._apply_base_color_factor(
+                    material,
+                    principled,
+                    shader,
                 )
-            else:
-                self._store_shader_metadata(material, shader)
-                if principled is not None:
-                    self._apply_base_color_factor(
+                diffuse_color = self._add_diffuse(
+                    material,
+                    principled,
+                    shader,
+                )
+                normal = None
+                if self.surface_material_channels:
+                    normal = self._add_normal(
                         material,
                         principled,
                         shader,
                     )
-                    diffuse_color = self._add_diffuse(
+                self._add_packed(
+                    material,
+                    principled,
+                    shader,
+                    diffuse_color=diffuse_color,
+                )
+                self._add_frozen_overlay(
+                    material,
+                    principled,
+                    shader,
+                    normal=normal,
+                )
+                self._add_detail(material, principled, shader)
+                self._add_dedicated_emission(
+                    material,
+                    principled,
+                    shader,
+                )
+                self._add_dedicated_alpha(
+                    material,
+                    principled,
+                    shader,
+                )
+                self._apply_specular_power(
+                    material,
+                    principled,
+                    shader,
+                )
+                if shader.alpha_mode == "ADDITIVE":
+                    self._apply_additive_output(
                         material,
                         principled,
                         shader,
                     )
-                    normal = None
-                    if self.surface_material_channels:
-                        normal = self._add_normal(
-                            material,
-                            principled,
-                            shader,
-                        )
-                    self._add_packed(
-                        material,
-                        principled,
-                        shader,
-                        diffuse_color=diffuse_color,
-                    )
-                    self._add_frozen_overlay(
-                        material,
-                        principled,
-                        shader,
-                        normal=normal,
-                    )
-                    self._add_detail(material, principled, shader)
-                    self._add_dedicated_emission(
-                        material,
-                        principled,
-                        shader,
-                    )
-                    self._add_dedicated_alpha(
-                        material,
-                        principled,
-                        shader,
-                    )
-                    self._apply_specular_power(
-                        material,
-                        principled,
-                        shader,
-                    )
-                    if shader.alpha_mode == "ADDITIVE":
-                        self._apply_additive_output(
-                            material,
-                            principled,
-                            shader,
-                        )
         material["insomniac_cycles_material"] = self.cycles_materials
         material["insomniac_surface_material_channels"] = (
             self.surface_material_channels
         )
-        material["insomniac_material_mode"] = (
-            "ENHANCED"
-            if self.cycles_materials
-            else (
-                f"{_reader_asset_prefix(self.reader)}_STANDARD"
-                if self.surface_material_channels
-                else "STANDARD"
-            )
-        )
+        material["insomniac_material_mode"] = mode
+        problems = self.warnings[previous_warnings:]
+        if problems:
+            # Built again next time, when the missing data may be available.
+            digest = zlib.crc32("\n".join(problems).encode("utf-8"))
+            build = f"{build}:INCOMPLETE:{digest:08X}"
+        material[_MATERIAL_BUILD_KEY] = build
         self.materials[shader_tuid] = material
         self.release_decoded_textures()
         return material
+
+    def _adopt_images(self, material: bpy.types.Material) -> None:
+        """Take over the imported images of a material that is reused."""
+
+        for node in material.node_tree.nodes:
+            image = getattr(node, "image", None)
+            if image is None or "insomniac_requested_texture_id" not in image:
+                continue
+            key = (
+                int(image["insomniac_requested_texture_id"], 16),
+                image.get("insomniac_texture_role", ""),
+                image.get("insomniac_texture_lookup_key", ""),
+            )
+            self.images.setdefault(key, image)
 
     def terrain_material(
         self,
@@ -4900,12 +4964,6 @@ def _create_root(
     return root
 
 
-_UV_ANIMATED_MATERIALS: dict[
-    tuple[str, UvAnimation],
-    bpy.types.Material,
-] = {}
-
-
 def _route_uv_animations(
     geometries: list[MeshGeometry],
     materials: list[bpy.types.Material],
@@ -4955,18 +5013,7 @@ def _uv_animated_material(
     location ``(scroll_u t - sin a, 1 - cos a - scroll_v t)``.
     """
 
-    key = (material.name_full, animation)
-    cached = _UV_ANIMATED_MATERIALS.get(key)
-    if cached is not None:
-        try:
-            cached.name
-        except ReferenceError:
-            del _UV_ANIMATED_MATERIALS[key]
-        else:
-            return cached
-    variant = material.copy()
-    variant.name = f"{material.name}_UVAnim"
-    variant["insomniac_uv_animation"] = json.dumps(
+    signature = json.dumps(
         {
             "scroll_u": animation.scroll_u,
             "scroll_v": animation.scroll_v,
@@ -4975,8 +5022,24 @@ def _uv_animated_material(
         sort_keys=True,
         separators=(",", ":"),
     )
+    name = f"{material.name}_UVAnim"
+    for index in itertools.count():
+        # Blender numbers further variants of the same material.
+        variant = bpy.data.materials.get(
+            (f"{name}.{index:03d}" if index else name, None)
+        )
+        if variant is None:
+            break
+        if (
+            variant.get("insomniac_uv_animation") == signature
+            and variant.get(_MATERIAL_BUILD_KEY)
+            == material.get(_MATERIAL_BUILD_KEY)
+        ):
+            return variant
+    variant = material.copy()
+    variant.name = name
+    variant["insomniac_uv_animation"] = signature
     if variant.node_tree is None:
-        _UV_ANIMATED_MATERIALS[key] = variant
         return variant
     nodes = variant.node_tree.nodes
     links = variant.node_tree.links
@@ -5036,7 +5099,6 @@ def _uv_animated_material(
             target = link.to_socket
             links.remove(link)
             links.new(mapping.outputs["Vector"], target)
-    _UV_ANIMATED_MATERIALS[key] = variant
     return variant
 
 

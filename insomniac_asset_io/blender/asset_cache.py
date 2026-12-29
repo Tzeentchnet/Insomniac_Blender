@@ -5,7 +5,8 @@ import shutil
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,9 @@ ASSET_LIBRARY_DIRECTORY = "asset_library"
 ASSET_CACHE_SCHEMA_VERSION = 2
 _CATALOG_NAMESPACE = uuid.UUID("23cceef5-2adc-420f-a221-5242aa1fc438")
 _ASSET_CACHE_TIMEOUT_SECONDS = 6 * 60 * 60
+_COMMIT_GRACE_SECONDS = 10
+_BACKUP_DIRECTORY = "_backup"
+_JOURNAL_FILENAME = "journal.json"
 _STATIC_ASSET_KINDS = (
     AssetKind.TIE,
     AssetKind.SHRUB,
@@ -102,26 +106,40 @@ class AssetCacheJob:
                 detail = str(report.get("error") or "").strip()
                 if not detail:
                     detail = self._log_tail()
-                self._error = (
+                raise InsomniacError(
                     "Asset Browser cache generation failed"
                     + (f":\n{detail}" if detail else "")
                 )
-                raise InsomniacError(self._error)
             self._result = report
             return report
+        except InsomniacError as exc:
+            self._error = str(exc)
+            try:
+                if discard_staging(self.staging_root):
+                    self._error += "\nThe previous assets were restored"
+            except InsomniacError as restore_error:
+                self._error += f"\n{restore_error}"
+            raise InsomniacError(self._error) from exc
         finally:
-            if self._result is None:
-                shutil.rmtree(self.staging_root, ignore_errors=True)
             self._cleanup_control_files()
 
     def cancel(self, *, force: bool = False) -> bool:
-        progress = self.progress()
-        if (
-            not force
-            and progress is not None
-            and not bool(progress.get("cancellable", True))
-        ):
+        try:
+            progress = self.progress()
+        except (InsomniacError, OSError, ValueError):
+            if not force:
+                raise
+            progress = self._progress
+        committing = progress is not None and not bool(
+            progress.get("cancellable", True)
+        )
+        if committing and not force:
             return False
+        if committing:
+            # Moving the finished files into place takes moments, and stopping
+            # halfway would only mean moving them back.
+            with suppress(subprocess.TimeoutExpired):
+                self.process.wait(timeout=_COMMIT_GRACE_SECONDS)
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -129,8 +147,10 @@ class AssetCacheJob:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
-        shutil.rmtree(self.staging_root, ignore_errors=True)
-        self._cleanup_control_files()
+        try:
+            discard_staging(self.staging_root)
+        finally:
+            self._cleanup_control_files()
         return True
 
     def _read_report(self) -> dict[str, object]:
@@ -175,6 +195,89 @@ class AssetCacheJob:
         self.log_path.unlink(missing_ok=True)
 
 
+def begin_commit(
+    staging_root: Path,
+    targets: Sequence[Path],
+) -> list[Path]:
+    """Record what a commit will touch, and return where to back each up.
+
+    The journal exists before the first file moves, so whoever finds the
+    staging folder after the worker was stopped can put everything back.
+    """
+
+    backup_root = staging_root / _BACKUP_DIRECTORY
+    backup_root.mkdir(parents=True, exist_ok=False)
+    journal = backup_root / _JOURNAL_FILENAME
+    draft = journal.with_suffix(".tmp")
+    draft.write_text(
+        json.dumps(
+            [
+                {"path": str(target), "existed": target.exists()}
+                for target in targets
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    draft.replace(journal)
+    return [_backup_path(backup_root, index) for index in range(len(targets))]
+
+
+def finish_commit(staging_root: Path) -> None:
+    """Accept the new files; from here on the backups are not needed."""
+
+    (staging_root / _BACKUP_DIRECTORY / _JOURNAL_FILENAME).unlink()
+
+
+def discard_staging(staging_root: Path) -> bool:
+    """Delete a staging folder, first undoing a commit that did not finish.
+
+    Returns whether there was one. If older assets cannot be put back, the
+    folder stays, because it holds the only copy of them.
+    """
+
+    try:
+        undone = _undo_commit(staging_root / _BACKUP_DIRECTORY)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise InsomniacError(
+            "The previous assets could not be put back after an unfinished "
+            f"cache commit: {exc}. They are kept in "
+            f"{staging_root / _BACKUP_DIRECTORY}, where {_JOURNAL_FILENAME} "
+            "lists their locations in order"
+        ) from exc
+    shutil.rmtree(staging_root, ignore_errors=True)
+    return undone
+
+
+def _undo_commit(backup_root: Path) -> bool:
+    journal = backup_root / _JOURNAL_FILENAME
+    if not journal.is_file():
+        return False
+    entries = json.loads(journal.read_text(encoding="utf-8"))
+    for index, entry in reversed(list(enumerate(entries))):
+        target = Path(entry["path"])
+        backup = _backup_path(backup_root, index)
+        if backup.exists():
+            _remove_path(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            backup.replace(target)
+        elif not entry["existed"]:
+            _remove_path(target)
+    journal.unlink()
+    return True
+
+
+def _backup_path(backup_root: Path, index: int) -> Path:
+    return backup_root / f"{index:08d}"
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def asset_library_path(cache_directory: str | Path) -> Path:
     return Path(cache_directory).expanduser() / ASSET_LIBRARY_DIRECTORY
 
@@ -182,7 +285,11 @@ def asset_library_path(cache_directory: str | Path) -> Path:
 def ensure_asset_library_registered(
     context: bpy.types.Context,
     cache_directory: str | Path,
+    *,
+    enable: bool = False,
 ) -> bpy.types.UserAssetLibrary:
+    """Find or add the library; ``enable`` also turns on a disabled one."""
+
     library_path = asset_library_path(cache_directory).resolve()
     library_path.mkdir(parents=True, exist_ok=True)
     libraries = context.preferences.filepaths.asset_libraries
@@ -193,8 +300,9 @@ def ensure_asset_library_registered(
         except OSError:
             same_path = False
         if same_path:
-            library.enabled = True
-            library.import_method = "APPEND"
+            # The library is the user's to configure once it exists.
+            if enable:
+                library.enabled = True
             return library
 
     names = {library.name for library in libraries}

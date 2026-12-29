@@ -55,6 +55,15 @@ class INSOMNIAC_PT_asset_io(bpy.types.Panel):
         asset = layout.box()
         asset.label(text="Asset", icon="ASSET_MANAGER")
         state = asset_selector_state(settings, context)
+        if state.catalog_error:
+            asset.label(
+                text=(
+                    "Import catalog is unreadable; showing the bundled one"
+                    if adapter.create_source_catalog is None
+                    else "Source could not be cataloged"
+                ),
+                icon="ERROR",
+            )
 
         # Filters only narrow what the Asset search lists; they never change
         # or hide the current selection.

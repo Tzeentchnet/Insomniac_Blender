@@ -3,11 +3,16 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from .errors import InsomniacError, MissingResourceError
 from .psarc import PsarcArchive
@@ -17,10 +22,59 @@ _PACKED_ROOT = PurePosixPath("PS3_GAME/USRDIR/packed")
 _ISO_SECTOR_SIZE = 2048
 _MAX_ISO_ENTRIES = 200_000
 _MAX_DIRECTORY_DEPTH = 128
+_MAX_DIRECTORY_SIZE = 64 * 1024 * 1024
 _MAX_PARAM_SFO_SIZE = 1024 * 1024
 _MAX_PARAM_SFO_ENTRIES = 1024
 _CACHE_PROVENANCE_FILENAME = ".insomniac-cache.json"
 _CACHE_PROVENANCE_SCHEMA_VERSION = 1
+_PARTIAL_FILE_NAME = re.compile(r"\..+\.[a-z0-9_]{8}\.tmp")
+_ABANDONED_PARTIAL_SECONDS = 10 * 60
+
+
+class _OutputError(InsomniacError):
+    """An extracted file could not be stored, however the ISO is read."""
+
+
+@contextmanager
+def _staged_output(output: Path) -> Iterator[BinaryIO]:
+    """Write beside ``output`` and replace it once the content is complete."""
+
+    temporary_path: Path | None = None
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{output.name}.",
+            suffix=".tmp",
+            dir=output.parent,
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            yield temporary
+        temporary_path.replace(output)
+    except BaseException as exc:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
+        if isinstance(exc, OSError):
+            raise _OutputError(f"Could not write {output}: {exc}") from exc
+        raise
+
+
+def _remove_abandoned_partials(cache_root: Path) -> None:
+    """Delete partial archives left when Blender stopped mid-extraction.
+
+    An extraction that is still running keeps its file recently modified, and
+    Windows also refuses to delete a file that is open.
+    """
+
+    cutoff = time.time() - _ABANDONED_PARTIAL_SECONDS
+    for path in cache_root.rglob(".*.tmp"):
+        if _PARTIAL_FILE_NAME.fullmatch(path.name) is None:
+            continue
+        with suppress(OSError):
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,25 +186,9 @@ class _Iso9660Image:
 
     def extract(self, member: str, output: Path) -> None:
         entry = self._entry(member)
-
-        output.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                prefix=f".{output.name}.",
-                suffix=".tmp",
-                dir=output.parent,
-                delete=False,
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                for sector, length in entry.extents:
-                    self._copy_extent(sector, length, temporary)
-            temporary_path.replace(output)
-        except Exception:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
-            raise
+        with _staged_output(output) as temporary:
+            for sector, length in entry.extents:
+                self._copy_extent(sector, length, temporary)
 
     def read(self, member: str, *, max_size: int) -> bytes:
         entry = self._entry(member)
@@ -258,6 +296,11 @@ class _Iso9660Image:
         if directory.extents in visited:
             return
         visited.add(directory.extents)
+        if directory.size > _MAX_DIRECTORY_SIZE:
+            raise InsomniacError(
+                f"{self.path}: ISO directory {parent or '/'} is "
+                f"{directory.size} bytes; limit is {_MAX_DIRECTORY_SIZE}"
+            )
         data = self._read_extents(directory.extents)
         children: list[_IsoEntry] = []
         pending_path: str | None = None
@@ -440,7 +483,17 @@ def _iso_path(iso_path: str | Path, game_label: str) -> Path:
 
 
 def _tar_executable() -> str:
-    tar = shutil.which("tar")
+    if os.name == "nt":
+        # A PATH search would also accept a tar.exe in the current folder, or
+        # the GNU tar that ships with Git, which cannot read ISO images.
+        system_tar = Path(
+            os.environ.get("SystemRoot", r"C:\Windows"),
+            "System32",
+            "tar.exe",
+        )
+        tar = str(system_tar) if system_tar.is_file() else None
+    else:
+        tar = shutil.which("tar")
     if tar is None:
         raise InsomniacError(
             "No tar executable was found and the ISO9660 reader could not "
@@ -450,10 +503,23 @@ def _tar_executable() -> str:
     return tar
 
 
+def _run_tar(
+    arguments: list[str],
+    **options: object,
+) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            [_tar_executable(), *arguments],
+            check=False,
+            **options,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InsomniacError(f"tar did not finish: {exc}") from exc
+
+
 def _iso_paths_with_tar(iso: Path, game_label: str) -> tuple[str, ...]:
-    result = subprocess.run(
-        [_tar_executable(), "-tf", str(iso)],
-        check=False,
+    result = _run_tar(
+        ["-tf", str(iso)],
         capture_output=True,
         text=True,
         timeout=15 * 60,
@@ -589,26 +655,14 @@ def _extract_members_with_tar(
     outputs: dict[str, Path],
     game_label: str,
 ) -> None:
-    tar = _tar_executable()
     for member, output in outputs.items():
-        output.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                prefix=f".{output.name}.",
-                suffix=".tmp",
-                dir=output.parent,
-                delete=False,
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                result = subprocess.run(
-                    [tar, "-xOf", str(iso), member],
-                    check=False,
-                    stdout=temporary,
-                    stderr=subprocess.PIPE,
-                    timeout=60 * 60,
-                )
+        with _staged_output(output) as temporary:
+            result = _run_tar(
+                ["-xOf", str(iso), member],
+                stdout=temporary,
+                stderr=subprocess.PIPE,
+                timeout=60 * 60,
+            )
             if result.returncode != 0:
                 detail = result.stderr.decode(
                     "utf-8",
@@ -618,11 +672,6 @@ def _extract_members_with_tar(
                     f"Could not extract {member} from the {game_label} ISO: "
                     f"{detail}"
                 )
-            temporary_path.replace(output)
-        except Exception:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
-            raise
 
 
 def extract_game_iso_members(
@@ -639,6 +688,10 @@ def extract_game_iso_members(
             for member, output in outputs.items():
                 image.extract(member, output)
         return
+    except _OutputError:
+        # tar would read the whole ISO again and hit the same locked file or
+        # full disk.
+        raise
     except (InsomniacError, OSError) as iso_error:
         try:
             _extract_members_with_tar(iso, outputs, game_label)
@@ -682,37 +735,22 @@ def _extract_psarc_members_from_iso(
                 chunk_size -= chunk_size % archive.block_size
                 for member, output in outputs.items():
                     entry = archive.get(member)
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    temporary_path: Path | None = None
-                    try:
-                        with tempfile.NamedTemporaryFile(
-                            mode="wb",
-                            prefix=f".{output.name}.",
-                            suffix=".tmp",
-                            dir=output.parent,
-                            delete=False,
-                        ) as temporary:
-                            temporary_path = Path(temporary.name)
-                            for offset in range(
-                                0,
-                                entry.uncompressed_size,
-                                chunk_size,
-                            ):
-                                temporary.write(
-                                    archive.read_slice(
-                                        entry,
-                                        offset,
-                                        min(
-                                            chunk_size,
-                                            entry.uncompressed_size - offset,
-                                        ),
-                                    )
+                    with _staged_output(output) as temporary:
+                        for offset in range(
+                            0,
+                            entry.uncompressed_size,
+                            chunk_size,
+                        ):
+                            temporary.write(
+                                archive.read_slice(
+                                    entry,
+                                    offset,
+                                    min(
+                                        chunk_size,
+                                        entry.uncompressed_size - offset,
+                                    ),
                                 )
-                        temporary_path.replace(output)
-                    except Exception:
-                        if temporary_path is not None:
-                            temporary_path.unlink(missing_ok=True)
-                        raise
+                            )
     except (InsomniacError, OSError) as exc:
         raise InsomniacError(
             f"Could not extract {game_label} resources from "
@@ -967,27 +1005,9 @@ def _write_cache_provenance(
     }
     if dependencies is not None:
         payload["dependencies"] = dependencies
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=path.parent,
-            delete=False,
-        ) as temporary:
-            temporary_path = Path(temporary.name)
-            json.dump(payload, temporary, indent=2, sort_keys=True)
-            temporary.write("\n")
-        temporary_path.replace(path)
-    except OSError as exc:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
-        raise InsomniacError(
-            f"Could not write extraction cache provenance {path}: {exc}"
-        ) from exc
+    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    with _staged_output(path) as temporary:
+        temporary.write(text.encode("utf-8"))
 
 
 def _reuse_verified_global_archives(
@@ -1041,7 +1061,8 @@ def _reuse_verified_global_archives(
                 target.unlink(missing_ok=True)
                 os.link(sources[member], target)
             except OSError:
-                target.unlink(missing_ok=True)
+                # Extraction replaces the target, or reports why it cannot.
+                pass
             else:
                 reused.add(member)
         return reused
@@ -1101,7 +1122,8 @@ def _reuse_verified_level_archives(
                 target.unlink(missing_ok=True)
                 os.link(source, target)
             except OSError:
-                target.unlink(missing_ok=True)
+                # Extraction replaces the target, or reports why it cannot.
+                pass
             else:
                 reused.add(member)
                 remaining.remove(member)
@@ -1313,6 +1335,7 @@ def prepare_game_level(
     for member in reused_levels:
         pending.pop(member, None)
     if pending:
+        _remove_abandoned_partials(Path(cache_directory).expanduser() / cache_key)
         if container_member is None:
             extract_game_iso_members(
                 iso,

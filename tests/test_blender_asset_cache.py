@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,9 @@ if bpy is not None:
         _mark_action_asset,
         _mark_asset,
         _mark_material_asset,
+        begin_commit,
+        discard_staging,
+        ensure_asset_library_registered,
     )
     from insomniac_asset_io.blender.asset_cache_generation import (
         _asset_catalog_path,
@@ -218,7 +222,7 @@ class BlenderAssetCacheTests(unittest.TestCase):
         self.assertEqual(signature(), current)
         with mock.patch.object(
             asset_cache_generation,
-            "_importer_fingerprint",
+            "importer_fingerprint",
             return_value="another importer",
         ):
             self.assertNotEqual(signature(), current)
@@ -413,6 +417,228 @@ class BlenderAssetCacheTests(unittest.TestCase):
                 final_one.read_text(encoding="utf-8"),
                 "old-one",
             )
+
+    @staticmethod
+    def _prepare_commit(root: Path):
+        """A library with one level to replace, one to add, one to delete."""
+
+        def write(path: Path, text: str) -> Path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            return path
+
+        library = root / "library"
+        staging = root / "staging"
+        write(library / "level" / "manifest.json", "old manifest")
+        write(library / "level" / "assets" / "a.blend", "old a")
+        write(library / "catalog.txt", "old catalog")
+        write(library / "stale.blend", "stale")
+        write(staging / "level" / "manifest.json", "new manifest")
+        write(staging / "level" / "assets" / "b.blend", "new b")
+        write(staging / "catalog.txt", "new catalog")
+        write(staging / "shared.blend", "new shared")
+        replacements = (
+            (staging / "level", library / "level"),
+            (staging / "shared.blend", library / "_shared" / "c.blend"),
+            (staging / "catalog.txt", library / "catalog.txt"),
+        )
+        return library, staging, replacements, (library / "stale.blend",)
+
+    @staticmethod
+    def _files(root: Path) -> dict[str, str]:
+        return {
+            path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    def test_commit_stopped_at_any_move_is_undone(self) -> None:
+        class WorkerKilled(BaseException):
+            """Ends the commit without running its own error handling."""
+
+        real_replace = Path.replace
+        stopped_at = 0
+        for allowed_moves in range(20):
+            with tempfile.TemporaryDirectory() as temporary:
+                library, staging, replacements, deletions = (
+                    self._prepare_commit(Path(temporary))
+                )
+                before = self._files(library)
+                moves = 0
+
+                def replace(path, target, limit=allowed_moves):
+                    nonlocal moves
+                    if moves == limit:
+                        raise WorkerKilled
+                    moves += 1
+                    return real_replace(path, target)
+
+                try:
+                    with mock.patch.object(Path, "replace", replace):
+                        _transactional_replace(
+                            replacements,
+                            deletions,
+                            staging_root=staging,
+                        )
+                except WorkerKilled:
+                    stopped_at += 1
+                    undone = discard_staging(staging)
+                    self.assertEqual(undone, allowed_moves > 0)
+                    self.assertEqual(self._files(library), before)
+                    self.assertFalse(staging.exists())
+                    continue
+                self.assertEqual(
+                    self._files(library),
+                    {
+                        "_shared/c.blend": "new shared",
+                        "catalog.txt": "new catalog",
+                        "level/assets/b.blend": "new b",
+                        "level/manifest.json": "new manifest",
+                    },
+                )
+                self.assertFalse(staging.exists())
+                break
+        # The journal, three backups, and three installed paths.
+        self.assertEqual(stopped_at, 7)
+
+    def test_backups_survive_when_they_cannot_be_put_back(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            library, staging, replacements, deletions = self._prepare_commit(
+                Path(temporary)
+            )
+            before = self._files(library)
+            real_replace = Path.replace
+
+            def replace(path, target):
+                # The catalog cannot be installed and the level cannot return.
+                if path == staging / "catalog.txt" or path.name == "00000000":
+                    raise PermissionError("synthetic lock")
+                return real_replace(path, target)
+
+            with (
+                mock.patch.object(Path, "replace", replace),
+                self.assertRaisesRegex(InsomniacError, "They are kept in"),
+            ):
+                _transactional_replace(
+                    replacements,
+                    deletions,
+                    staging_root=staging,
+                )
+            self.assertTrue((staging / "_backup" / "00000000").is_dir())
+
+            # Once the lock is gone, the same call finishes the job.
+            self.assertTrue(discard_staging(staging))
+            self.assertEqual(self._files(library), before)
+            self.assertFalse(staging.exists())
+
+    def test_quitting_during_a_commit_keeps_the_library_whole(self) -> None:
+        for finishes in (True, False):
+            with (
+                self.subTest(worker_finishes_in_time=finishes),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                library, staging, replacements, _deletions = (
+                    self._prepare_commit(root)
+                )
+                before = self._files(library)
+                # The worker has moved the old level away and stopped there.
+                (backup, *_rest) = begin_commit(
+                    staging,
+                    [target for _staged, target in replacements],
+                )
+                (library / "level").replace(backup)
+                progress = root / "progress.json"
+                progress.write_text('{"cancellable": false}', encoding="utf-8")
+
+                class Process:
+                    running = True
+
+                    def poll(self):
+                        return None if self.running else 0
+
+                    def wait(self, timeout, finishes=finishes):
+                        if self.running and not finishes:
+                            raise subprocess.TimeoutExpired("worker", timeout)
+                        self.running = False
+
+                    def terminate(self):
+                        self.running = False
+
+                process = Process()
+                job = AssetCacheJob(
+                    process=process,
+                    report_path=root / "report.json",
+                    progress_path=progress,
+                    log_path=root / "log.txt",
+                    staging_root=staging,
+                    started_at=0.0,
+                )
+                self.assertFalse(job.cancel())
+                self.assertTrue(process.running)
+                with mock.patch.object(
+                    process,
+                    "terminate",
+                    wraps=process.terminate,
+                ) as terminate:
+                    self.assertTrue(job.cancel(force=True))
+
+                self.assertEqual(terminate.called, not finishes)
+                self.assertEqual(self._files(library), before)
+                self.assertFalse(staging.exists())
+                self.assertFalse(progress.exists())
+
+    def test_worker_that_dies_during_a_commit_is_undone(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            library, staging, replacements, _deletions = self._prepare_commit(
+                root
+            )
+            before = self._files(library)
+            (backup, *_rest) = begin_commit(
+                staging,
+                [target for _staged, target in replacements],
+            )
+            (library / "level").replace(backup)
+            job = AssetCacheJob(
+                process=SimpleNamespace(poll=lambda: 1),
+                report_path=root / "report.json",
+                progress_path=root / "progress.json",
+                log_path=root / "log.txt",
+                staging_root=staging,
+                started_at=0.0,
+            )
+            with self.assertRaisesRegex(
+                InsomniacError,
+                "previous assets were restored",
+            ):
+                job.poll()
+            self.assertEqual(self._files(library), before)
+
+    def test_existing_library_keeps_the_choices_of_the_user(self) -> None:
+        libraries = bpy.context.preferences.filepaths.asset_libraries
+        with tempfile.TemporaryDirectory() as temporary:
+            library = ensure_asset_library_registered(bpy.context, temporary)
+            try:
+                self.assertTrue(library.enabled)
+                self.assertEqual(library.import_method, "APPEND")
+                library.enabled = False
+                library.import_method = "LINK"
+
+                again = ensure_asset_library_registered(bpy.context, temporary)
+                self.assertEqual(again.path, library.path)
+                self.assertFalse(again.enabled)
+                self.assertEqual(again.import_method, "LINK")
+
+                ensure_asset_library_registered(
+                    bpy.context,
+                    temporary,
+                    enable=True,
+                )
+                self.assertTrue(library.enabled)
+                self.assertEqual(library.import_method, "LINK")
+            finally:
+                libraries.remove(library)
 
     def test_catalog_rebuild_prunes_stale_insomniac_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -170,15 +170,30 @@ attribute, normal-range, and persistence results.
 These tests use synthetic failures and need no game data:
 
 - `test_iso.py` interrupts an extraction and checks that the partial cache is not
-  reused, and that level names such as `C:/lobby` are rejected.
+  reused, and that level names such as `C:/lobby` are rejected. It also checks
+  that a file that cannot be written is not extracted a second time with
+  `tar`, that a `tar` timeout is reported, that Windows uses only its own
+  `tar.exe`, and that only abandoned partial files are deleted.
+- `test_psarc.py` damages the size fields of an archive and checks that no read
+  exceeds the file. It also checks blocks that expand too far or are cut off.
+- `test_catalog.py` checks that a damaged local catalog is reported, parsed only
+  once, and replaced by the bundled one for browsing.
 - `test_blender_asset_cache.py` checks that one unreadable asset is skipped with
   a warning, that a level without readable assets is not cached, and that an
-  unexpected error such as a full disk still stops the worker.
+  unexpected error such as a full disk still stops the worker. It stops a
+  commit before each of its file moves and checks that the library is restored
+  every time, that backups survive when they cannot be put back, and that
+  quitting during a commit waits for it briefly.
+- `test_blender_materials.py` imports a shader again and checks that nodes and
+  user edits are unchanged. After a different mode, an older importer, a missing
+  texture, or an import without materials, the result must equal a first import.
 - `test_blender_rig.py` imports a Moby whose animation set cannot be read.
 - `test_blender_settings.py` runs a level import that fails late and checks that
   the file, World, frame, and selection are unchanged. It also reopens a saved
-  file to check its frame range, and registers the extension without its cache
-  drive.
+  file to check its frame range, registers the extension without its cache
+  drive, and unregisters it while a cache job is running.
+- `test_extension_build.py` checks that hidden files and developer folders are
+  left out of the package.
 - `test_blender_optional_geometry.py` checks that a saved material with animated
   UVs does not bring a Scene with it.
 

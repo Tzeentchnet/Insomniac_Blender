@@ -319,6 +319,73 @@ class BlenderSettingsTests(unittest.TestCase):
         self.assertFalse(restored.source_inspection_busy)
         self.assertEqual(restored.last_message, "")
 
+    def test_untouched_scene_does_not_erase_remembered_sources(self) -> None:
+        path = r"E:\Tests\resistance_2.iso"
+        settings = bpy.context.scene.insomniac_asset_io
+        settings.source_path = path
+        settings.game = "RESISTANCE_3"
+        settings.game = "RESISTANCE_2"
+        self.assertEqual(settings.source_path, path)
+
+        second = bpy.data.scenes.new("Untouched")
+        try:
+            # Switching games in a scene that never had a path.
+            second.insomniac_asset_io.game = "RESISTANCE_3"
+            self.assertEqual(self.preferences.resistance_2_last_source_path, path)
+
+            # Opening another file while such a scene is active.
+            scene_properties._remember_game_source(
+                bpy.data.scenes.new("Active").insomniac_asset_io,
+                bpy.context,
+            )
+            self.assertEqual(self.preferences.resistance_2_last_source_path, path)
+
+            # Clearing the field is a choice and is remembered.
+            settings.source_path = ""
+            self.assertEqual(self.preferences.resistance_2_last_source_path, "")
+        finally:
+            for name in ("Untouched", "Active"):
+                scene = bpy.data.scenes.get(name)
+                if scene is not None:
+                    bpy.data.scenes.remove(scene)
+
+    def test_disabling_the_extension_stops_a_running_job(self) -> None:
+        operator = operators.INSOMNIAC_OT_rebuild_asset_library
+        job = mock.Mock()
+        operator._active_job = job
+        try:
+            unregister()
+            job.cancel.assert_called_once_with(force=True)
+            self.assertIsNone(operator._active_job)
+        finally:
+            operator._active_job = None
+
+    def test_damaged_local_catalog_keeps_the_sidebar_working(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "resistance_2" / "disc_catalog.json"
+            path.parent.mkdir()
+            path.write_bytes(b"\xff not a catalog")
+            settings = bpy.context.scene.insomniac_asset_io
+            with (
+                mock.patch.object(
+                    scene_properties,
+                    "_cache_directory",
+                    return_value=temporary,
+                ),
+                self.assertLogs(scene_properties.LOGGER, "WARNING") as logs,
+            ):
+                states = [
+                    scene_properties.asset_selector_state(
+                        settings,
+                        bpy.context,
+                    )
+                    for _redraw in range(3)
+                ]
+
+        self.assertGreater(states[0].total_count, 0)
+        self.assertIn("disc_catalog.json", states[0].catalog_error)
+        self.assertEqual(len(logs.output), 1)
+
     def test_switching_games_resets_game_specific_scene_choices(self) -> None:
         settings = bpy.context.scene.insomniac_asset_io
 
@@ -509,8 +576,8 @@ class BlenderSettingsTests(unittest.TestCase):
         with (
             mock.patch.object(
                 scene_properties,
-                "_catalog",
-                return_value=catalog,
+                "_catalog_and_error",
+                return_value=(catalog, ""),
             ),
             mock.patch.object(
                 scene_properties,

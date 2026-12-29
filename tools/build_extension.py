@@ -14,21 +14,21 @@ OUTPUT = (
     / f"{MANIFEST['id']}-{MANIFEST['version']}.zip"
 )
 EXCLUDED_PARTS = {
-    ".git",
-    ".github",
-    ".pytest_cache",
-    ".ruff_cache",
     "__pycache__",
     "dist",
     "tests",
     "tools",
 }
-EXCLUDED_GLOBS = (".gitignore", "*.log", "*.pyc", "*.pyo", "*.zip")
+EXCLUDED_GLOBS = ("*.log", "*.pyc", "*.pyo", "*.zip")
 
 
 def include(path: Path) -> bool:
     relative = path.relative_to(ROOT)
-    if any(part in EXCLUDED_PARTS for part in relative.parts):
+    # Hidden files and folders belong to Git, editors, and developer tools.
+    if any(
+        part.startswith(".") or part in EXCLUDED_PARTS
+        for part in relative.parts
+    ):
         return False
     return not any(fnmatch.fnmatch(path.name, pattern) for pattern in EXCLUDED_GLOBS)
 

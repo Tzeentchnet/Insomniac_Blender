@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import struct
 import threading
 import zlib
@@ -77,6 +78,13 @@ class PsarcArchive:
         return name.replace("\\", "/").lstrip("/").casefold()
 
     def _read_exact(self, length: int) -> bytes:
+        # Reading allocates the requested size first, so a damaged header
+        # could otherwise ask for gigabytes from a tiny file.
+        available = max(0, self._size - self._file.tell())
+        if length > available:
+            raise FormatError(
+                f"{self.path}: expected {length} bytes, got {available}"
+            )
         data = self._file.read(length)
         if len(data) != length:
             raise FormatError(
@@ -92,6 +100,7 @@ class PsarcArchive:
 
     def _read_toc(self) -> None:
         with self._lock:
+            self._size = self._file.seek(0, io.SEEK_END)
             self._file.seek(0)
             header = self._read_exact(self.HEADER_SIZE)
             magic = header[:4]
@@ -131,6 +140,16 @@ class PsarcArchive:
                 raise FormatError(
                     f"{self.path}: invalid TOC entry size {entry_size}"
                 )
+            block_table_bytes = (
+                toc_size - self.HEADER_SIZE - entry_size * entry_count
+            )
+            if block_table_bytes < 0:
+                raise FormatError(f"{self.path}: TOC size is smaller than its entries")
+            if toc_size > self._size:
+                raise FormatError(
+                    f"{self.path}: TOC size {toc_size} exceeds the "
+                    f"{self._size}-byte archive"
+                )
             raw_entries: list[_RawEntry] = []
             for _ in range(entry_count):
                 raw = self._read_exact(entry_size)
@@ -142,12 +161,6 @@ class PsarcArchive:
                         file_offset=self._u40(raw[25:30]),
                     )
                 )
-
-            block_table_bytes = (
-                toc_size - self.HEADER_SIZE - entry_size * entry_count
-            )
-            if block_table_bytes < 0:
-                raise FormatError(f"{self.path}: TOC size is smaller than its entries")
 
             block_length_width = max(1, ((block_size - 1).bit_length() + 7) // 8)
             if block_table_bytes % block_length_width:
@@ -312,13 +325,21 @@ class PsarcArchive:
                 if encoded == 0 or encoded == raw_length:
                     decoded = raw
                 else:
+                    # One byte over the expected size is enough to notice a
+                    # block that would expand without limit.
+                    decoder = zlib.decompressobj()
                     try:
-                        decoded = zlib.decompress(raw)
+                        decoded = decoder.decompress(raw, raw_length + 1)
                     except zlib.error as exc:
                         raise FormatError(
                             f"{self.path}: failed to decompress PSARC block "
                             f"{table_index}: {exc}"
                         ) from exc
+                    if len(decoded) == raw_length and not decoder.eof:
+                        raise FormatError(
+                            f"{self.path}: PSARC block {table_index} is "
+                            "truncated"
+                        )
                 if len(decoded) != raw_length:
                     raise FormatError(
                         f"{self.path}: PSARC block {table_index} decoded to "

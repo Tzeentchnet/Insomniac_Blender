@@ -7,7 +7,6 @@ import shutil
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +30,12 @@ from .asset_cache import (
     _mark_material_asset,
     _safe_component,
     asset_library_path,
+    begin_commit,
+    discard_staging,
+    finish_commit,
 )
 from .datablocks import remove_new_datablocks, snapshot_datablocks
+from .fingerprint import importer_fingerprint
 from .importer import (
     AssetImportOptions,
     import_materials,
@@ -454,14 +457,15 @@ def generate_asset_library_v2(
             message="Committing generated assets and catalogs",
             cancellable=False,
         )
-        _transactional_replace(
-            replacements,
-            deletions,
-            staging_root=staging_root,
-        )
     except Exception:
         shutil.rmtree(staging_root, ignore_errors=True)
         raise
+
+    _transactional_replace(
+        replacements,
+        deletions,
+        staging_root=staging_root,
+    )
 
     return {
         "game": adapter.id,
@@ -967,27 +971,6 @@ def _manifest_options(
     }
 
 
-@lru_cache(maxsize=1)
-def _importer_fingerprint() -> str:
-    """Hash the add-on's own source, so an update rebuilds cached assets.
-
-    Cached files store decoded output. Without this, regenerating a level
-    after an importer fix would keep every asset the old code wrote.
-    """
-
-    package = Path(__file__).resolve().parents[1]
-    digest = hashlib.sha256()
-    for path in sorted(
-        package.rglob("*.py"),
-        key=lambda item: item.relative_to(package).as_posix(),
-    ):
-        digest.update(path.relative_to(package).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
 def _generation_signature(
     adapter: GameAdapter,
     kind: AssetKind,
@@ -1021,7 +1004,7 @@ def _generation_signature(
         )
     payload = {
         "schema_version": ASSET_CACHE_SCHEMA_VERSION,
-        "importer": _importer_fingerprint(),
+        "importer": importer_fingerprint(),
         "game": adapter.id,
         "kind": kind.name,
         "source": {
@@ -1510,7 +1493,22 @@ def _transactional_replace(
     *,
     staging_root: Path,
 ) -> None:
-    replacement_list = list(replacements)
+    """Install every staged path or none, then delete the staging folder."""
+
+    try:
+        _commit(list(replacements), deletions, staging_root=staging_root)
+    except Exception:
+        discard_staging(staging_root)
+        raise
+    shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def _commit(
+    replacement_list: list[tuple[Path, Path]],
+    deletions: Iterable[Path],
+    *,
+    staging_root: Path,
+) -> None:
     targets = [
         target.resolve() for _staged, target in replacement_list
     ]
@@ -1539,35 +1537,19 @@ def _transactional_replace(
         key=lambda path: len(path.parts),
         reverse=True,
     )
-    backup_root = staging_root / "_backup"
-    backup_root.mkdir(parents=True, exist_ok=False)
-    backups: list[tuple[Path, Path]] = []
-    installed: list[Path] = []
-    try:
-        for index, target in enumerate(
-            [*targets, *deletion_list]
-        ):
-            if not target.exists():
-                continue
-            backup = backup_root / f"{index:08d}"
+    affected = [*targets, *deletion_list]
+    backups = begin_commit(staging_root, affected)
+    for target, backup in zip(affected, backups, strict=True):
+        if target.exists():
             target.replace(backup)
-            backups.append((target, backup))
-        for staged, target in replacement_list:
-            resolved_target = target.resolve()
-            resolved_target.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-            staged.replace(resolved_target)
-            installed.append(resolved_target)
-    except Exception:
-        for target in reversed(installed):
-            _remove_path(target)
-        for target, backup in reversed(backups):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            backup.replace(target)
-        raise
-    shutil.rmtree(staging_root)
+    for (staged, _target), target in zip(
+        replacement_list,
+        targets,
+        strict=True,
+    ):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staged.replace(target)
+    finish_commit(staging_root)
 
 
 def _write_json(
@@ -1579,13 +1561,6 @@ def _write_json(
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
-
-
-def _remove_path(path: Path) -> None:
-    if path.is_dir():
-        shutil.rmtree(path)
-    else:
-        path.unlink(missing_ok=True)
 
 
 def _is_within(path: Path, parent: Path) -> bool:

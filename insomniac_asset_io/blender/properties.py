@@ -8,13 +8,13 @@ from functools import lru_cache
 import bpy
 from bpy.app.handlers import persistent
 
-from ..core.errors import InsomniacError, MissingResourceError
+from ..core.errors import MissingResourceError
 from ..core.iso import DEFAULT_CACHE_DIRECTORY
 from ..games.catalog import (
     CatalogAsset,
     GameCatalog,
     filter_catalog_assets,
-    load_catalog,
+    load_catalog_or_fallback,
 )
 from ..games.registry import GAME_ADAPTERS
 from ..games.resistance_2.formats import AssetKind
@@ -40,6 +40,7 @@ _PERSISTENT_SETTING_NAMES = (
 )
 _SESSION_SETTINGS: dict[str, str] = {}
 _RESTORING_PERSISTED_SELECTION = False
+_REPORTED_CATALOG_ERRORS: set[str] = set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,7 @@ class AssetSelectorState:
     selected: CatalogAsset | None
     selected_label: str
     selection_matches_filter: bool
+    catalog_error: str = ""
 
 
 def _current_scene_settings() -> bpy.types.PropertyGroup | None:
@@ -98,6 +100,8 @@ def _initialize_source_preferences(
 def _remember_game_source(
     settings: bpy.types.PropertyGroup,
     context: bpy.types.Context | None,
+    *,
+    edited: bool = False,
 ) -> None:
     if _RESTORING_PERSISTED_SELECTION:
         return
@@ -107,11 +111,14 @@ def _remember_game_source(
     _initialize_source_preferences(preferences)
     game_id = _game_id(settings)
     preferences.last_game = game_id
-    setattr(
-        preferences,
-        GAME_ADAPTERS[game_id].source_preference_name,
-        settings.source_path,
-    )
+    # A scene that was never set up has no path, which must not replace the
+    # one the user chose elsewhere. Clearing the field is remembered.
+    if settings.source_path or edited:
+        setattr(
+            preferences,
+            GAME_ADAPTERS[game_id].source_preference_name,
+            settings.source_path,
+        )
 
 
 def _restore_game_source(
@@ -239,34 +246,33 @@ def _catalog(
     settings: bpy.types.PropertyGroup | None,
     context: bpy.types.Context | None,
 ) -> GameCatalog:
+    return _catalog_and_error(settings, context)[0]
+
+
+def _catalog_and_error(
+    settings: bpy.types.PropertyGroup | None,
+    context: bpy.types.Context | None,
+) -> tuple[GameCatalog, str]:
     game_id = _game_id(settings)
     source_path = (
         bpy.path.abspath(settings.source_path)
         if settings is not None and getattr(settings, "source_path", "")
         else None
     )
-    cache_directory = _cache_directory(context)
-    try:
-        return load_catalog(
-            cache_directory,
-            game_id,
-            source_path=source_path,
-        )
-    except InsomniacError as exc:
-        adapter = GAME_ADAPTERS[game_id]
-        if source_path is None or adapter.create_source_catalog is None:
-            raise
+    catalog, error = load_catalog_or_fallback(
+        _cache_directory(context),
+        game_id,
+        source_path=source_path,
+    )
+    # Every redraw comes through here, so each problem is logged once.
+    if error and error not in _REPORTED_CATALOG_ERRORS:
+        _REPORTED_CATALOG_ERRORS.add(error)
         LOGGER.warning(
-            "Could not load %s source catalog from %s: %s",
-            adapter.label,
-            source_path,
-            exc,
+            "Could not load the %s catalog: %s",
+            GAME_ADAPTERS[game_id].label,
+            error,
         )
-        return load_catalog(
-            cache_directory,
-            game_id,
-            source_path=None,
-        )
+    return catalog, error
 
 
 def _kind_filter(settings: bpy.types.PropertyGroup) -> AssetKind | None:
@@ -351,7 +357,7 @@ def asset_selector_state(
     settings: bpy.types.PropertyGroup,
     context: bpy.types.Context | None,
 ) -> AssetSelectorState:
-    catalog = _catalog(settings, context)
+    catalog, catalog_error = _catalog_and_error(settings, context)
     hide_duplicates, show_tuids, show_owner_levels = _selector_preferences(context)
     query = settings.asset_filter
     kind = _kind_filter(settings)
@@ -395,6 +401,7 @@ def asset_selector_state(
             else ""
         ),
         selection_matches_filter=selection_matches_filter,
+        catalog_error=catalog_error,
     )
 
 
@@ -509,13 +516,6 @@ def _update_game(
     source_path = ""
     if preferences is not None:
         _initialize_source_preferences(preferences)
-        previous_game = preferences.last_game
-        if previous_game in GAME_ADAPTERS:
-            setattr(
-                preferences,
-                GAME_ADAPTERS[previous_game].source_preference_name,
-                settings.source_path,
-            )
         preferences.last_game = game_id
         source_path = getattr(
             preferences,
@@ -535,7 +535,7 @@ def _update_source_path(
     settings: bpy.types.PropertyGroup,
     context: bpy.types.Context,
 ) -> None:
-    _remember_game_source(settings, context)
+    _remember_game_source(settings, context, edited=True)
 
 
 class InsomniacAssetPickerItem(bpy.types.PropertyGroup):

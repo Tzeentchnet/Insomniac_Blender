@@ -474,6 +474,19 @@ Generated models, packed textures, and previews are local derivatives of the
 user's game data. They are intentionally excluded from extension packages and
 must not be redistributed.
 
+### Importing a shader again
+
+Assets that share a shader share one material, also across separate imports.
+Changes you make to that material are kept until you import the shader with
+another **Enhanced source materials** setting or with an updated extension.
+Then the material is rebuilt and your changes to it are lost. To keep an
+edited material, give it a different name.
+
+If a commit is cut off by a power loss, or if Blender and its worker are both
+ended by force, nothing puts the older cached assets back automatically. They
+remain in `.asset-cache-staging-*/_backup` in the cache directory, where
+`journal.json` lists the original location of each numbered entry.
+
 ### Import catalog labels
 
 R2 stores a source entity path in Moby section `0xD200`, Tie section `0x3410`,

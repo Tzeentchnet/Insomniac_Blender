@@ -9,7 +9,10 @@ from .action_range import (
     unregister_action_range_sync,
 )
 from .asset_cache import ensure_asset_library_registered
-from .operators import CLASSES as OPERATOR_CLASSES
+from .operators import (
+    CLASSES as OPERATOR_CLASSES,
+    INSOMNIAC_OT_rebuild_asset_library,
+)
 from .panels import CLASSES as PANEL_CLASSES
 from .preferences import (
     CLASSES as PREFERENCE_CLASSES,
@@ -90,6 +93,7 @@ def register() -> None:
 
 
 def unregister() -> None:
+    INSOMNIAC_OT_rebuild_asset_library.stop_active_job(bpy.context)
     bpy.types.TOPBAR_MT_file_import.remove(_import_menu)
     unregister_action_range_sync()
     unregister_scene_settings_persistence()

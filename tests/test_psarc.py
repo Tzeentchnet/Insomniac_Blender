@@ -6,7 +6,9 @@ import struct
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
+from insomniac_asset_io.core.errors import FormatError
 from insomniac_asset_io.core.psarc import PsarcArchive
 
 
@@ -80,6 +82,40 @@ def _build_psarc(path: Path) -> bytes:
     return payload
 
 
+def _build_single_block_psarc(path: Path, block: bytes) -> None:
+    """Store ``block`` as the only block of a 16-byte entry named ``a``."""
+
+    block_size = 1 << 20
+    toc_size = 32 + 2 * 30 + 2 * 3
+    header = struct.pack(
+        ">4sHH4sIIIII",
+        b"PSAR",
+        1,
+        2,
+        b"zlib",
+        toc_size,
+        30,
+        2,
+        block_size,
+        0,
+    )
+    path.write_bytes(
+        header
+        + bytes(16)
+        + struct.pack(">I", 0)
+        + _u40(2)
+        + _u40(toc_size)
+        + hashlib.md5(b"a", usedforsecurity=False).digest()
+        + struct.pack(">I", 1)
+        + _u40(16)
+        + _u40(toc_size + 2)
+        + (2).to_bytes(3, "big")
+        + len(block).to_bytes(3, "big")
+        + b"a\n"
+        + block
+    )
+
+
 class PsarcTests(unittest.TestCase):
     def test_reads_entry_and_cross_block_slice(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -92,6 +128,73 @@ class PsarcTests(unittest.TestCase):
                     archive.read_slice("FOLDER\\TEST.BIN", 10, 19),
                     payload[10:29],
                 )
+
+    def test_rejects_sizes_beyond_the_file_before_reading_them(self):
+        def damaged(offset: int, value: int) -> bytes:
+            data = bytearray(original)
+            data[offset : offset + 4] = value.to_bytes(4, "big")
+            return bytes(data)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sample.psarc"
+            _build_psarc(path)
+            original = path.read_bytes()
+            cases = {
+                "TOC size": damaged(12, 0xFFFF_FFFF),
+                "entry size": damaged(16, 0xFFFF_FFF0),
+                "entry count": damaged(20, 0xFFFF_FFFF),
+            }
+            for label, data in cases.items():
+                with self.subTest(label):
+                    path.write_bytes(data)
+                    largest = 0
+                    real_open = open
+
+                    def recording_open(*args, **kwargs):
+                        stream = real_open(*args, **kwargs)
+                        proxy = mock.MagicMock(wraps=stream)
+
+                        def read(length=-1):
+                            nonlocal largest
+                            largest = max(largest, length)
+                            return stream.read(length)
+
+                        proxy.read = read
+                        return proxy
+
+                    with (
+                        mock.patch.object(
+                            Path,
+                            "open",
+                            lambda self, *args, **kwargs: recording_open(
+                                self,
+                                *args,
+                                **kwargs,
+                            ),
+                        ),
+                        self.assertRaises(FormatError),
+                    ):
+                        PsarcArchive(path)
+                    self.assertLessEqual(largest, len(original))
+
+    def test_bounds_block_decompression(self):
+        blocks = {
+            # A block that would expand far past its 16 declared bytes.
+            "expands": (zlib.compress(bytes(1 << 24)), "decoded to 17 bytes"),
+            "cut short": (zlib.compress(b"0123456789abcdef")[:-4], "truncated"),
+        }
+        for label, (block, message) in blocks.items():
+            with (
+                self.subTest(label),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                path = Path(temporary) / "sample.psarc"
+                _build_single_block_psarc(path, block)
+                with (
+                    PsarcArchive(path) as archive,
+                    self.assertRaisesRegex(FormatError, message),
+                ):
+                    archive.read("a")
 
 
 if __name__ == "__main__":

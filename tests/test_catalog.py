@@ -2,7 +2,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from insomniac_asset_io.core.errors import InsomniacError
+from insomniac_asset_io.games import catalog as catalog_module
+from insomniac_asset_io.games.catalog import (
+    bundled_catalog_path,
+    load_catalog_or_fallback,
+)
 from insomniac_asset_io.games.catalog import (
     load_catalog as load_game_catalog,
 )
@@ -210,6 +217,55 @@ class Resistance2CatalogTests(unittest.TestCase):
             ),
             (),
         )
+
+    def test_damaged_local_catalog_reports_and_falls_back(self):
+        bundled = bundled_catalog_path("RESISTANCE_2")
+        with tempfile.TemporaryDirectory() as temporary:
+            load_catalog(Path(temporary))
+        for content in (
+            b"\xff\xfe\x00broken",
+            b"[]",
+            b"[" * 200_000,
+            b'{"schema_version": 1',
+            b'{"schema_version": 99}',
+        ):
+            with (
+                self.subTest(content=content[:24]),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                path = Path(temporary) / "resistance_2" / "disc_catalog.json"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(content)
+                with self.assertRaisesRegex(
+                    InsomniacError,
+                    "Regenerate the import catalog",
+                ):
+                    load_catalog(Path(temporary))
+
+                with mock.patch.object(
+                    catalog_module,
+                    "_parse_catalog",
+                    side_effect=AssertionError("parsed again"),
+                ):
+                    catalog, error = load_catalog_or_fallback(
+                        temporary,
+                        "RESISTANCE_2",
+                    )
+                self.assertEqual(catalog.path, bundled.resolve())
+                self.assertIn(str(path.name), error)
+
+    def test_unusable_source_catalog_falls_back_to_an_empty_one(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "build.psa"
+            source.write_bytes(b"not an archive")
+            catalog, error = load_catalog_or_fallback(
+                temporary,
+                "RESISTANCE_BURNING_SKIES",
+                source_path=source,
+            )
+
+        self.assertEqual(catalog.assets, ())
+        self.assertTrue(error)
 
     def test_prefers_local_regenerated_catalog(self):
         with tempfile.TemporaryDirectory() as temporary:
