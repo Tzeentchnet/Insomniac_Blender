@@ -597,8 +597,7 @@ scaled by its alpha. Glass follows the scene and baked light, and glows get
 their light from the packed-blue emission mask. The result has not been
 compared with the running game.
 
-Mode 5 is TOD's soft-edged cutout, which that importer clips at `0.5`. R2 and R3
-keep it blended, as RFoM does. Of the 19 R2 and 10 R3 mode 5 shaders in the cached
+Mode 5 is TOD's soft-edged mode. All four games import it blended. Of the 19 R2 and 10 R3 mode 5 shaders in the cached
 levels, most are labels, papers, and wires with nearly binary alpha, which look the
 same either way. Others need the gradient: `vestibule_glass_transparent_c` and
 `zombie_pod_slime` never exceed an alpha of 93 out of 255, so clipping would remove
@@ -607,7 +606,8 @@ them.
 Modes 1 and 3 are overlays: dirt, moss, decals, and roads on an opaque surface.
 Many share their triangles with that surface. For mode 1 that is up to 86% of the
 terrain triangles of an R2 level, 98% on R3, 78% on TOD, and 21% on RFoM. Modes 2,
-5, and 6 almost never do (3% at most). A later version of the engine draws modes 1
+5, and 6 almost never do (3% at most), except modes 2 and 5 on
+[TOD](ratchet_tod.md#shaders-and-textures). A later version of the engine draws modes 1
 and 3 as an unsorted alpha blend ([rendering modes](../extension.md#4-rendering-modes)).
 The importer uses Blended rendering for them in all four games, which draws them
 after the opaque surfaces. With Dithered rendering, clear parts of an overlay

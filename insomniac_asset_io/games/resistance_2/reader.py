@@ -189,6 +189,9 @@ class Resistance2Reader:
     # Additive glows keep their light in the packed emission mask, and additive
     # glass is lit like any other surface.
     material_additive_uses_lighting = True
+    # Blend modes that, besides overlays, often share their triangles with an
+    # opaque surface.
+    material_lifted_blend_modes: frozenset[int] = frozenset()
     material_emission_disabled_control_mask = 0
     material_luminance_alpha_shader_tuids: frozenset[int] = frozenset()
     animation_profile = AnimationProfile.RESISTANCE_2

@@ -65,6 +65,7 @@ LOGGER = logging.getLogger(__name__)
 
 _MATERIAL_BUILD_KEY = "insomniac_material_build"
 _ADDITIVE_SCALE_PREFIX = "Additive_Scale_"
+_ADDITIVE_EMISSION_PREFIX = "Additive_Emission_"
 # In mesh units (meters). Too small to see, large enough for Cycles.
 _OVERLAY_LIFT = 0.001
 _IMAGE_HAS_ALPHA_KEY = "insomniac_has_alpha"
@@ -243,6 +244,9 @@ class _MaterialFactory:
         self.additive_uses_lighting = bool(
             getattr(reader, "material_additive_uses_lighting", False)
         )
+        self.lifted_blend_modes = frozenset(
+            getattr(reader, "material_lifted_blend_modes", ())
+        )
         self.use_base_color_factor = self.base_color_factor_supported and (
             cycles_materials
             or bool(
@@ -255,11 +259,11 @@ class _MaterialFactory:
         )
         self.materials: dict[int, bpy.types.Material] = {}
         self.terrain_materials: dict[
-            tuple[int, int, int | None],
+            tuple[int, int, int | None, bool],
             bpy.types.Material,
         ] = {}
         self.vertex_lit_materials: dict[
-            tuple[str, int, bool],
+            tuple[str, int, bool, bool],
             bpy.types.Material,
         ] = {}
         self.tie_lightmap_atlas: bpy.types.Image | None = None
@@ -819,7 +823,13 @@ class _MaterialFactory:
                         shader,
                     )
                 elif shader.is_overlay:
-                    self._apply_overlay_output(material, shader)
+                    # Drawn after the opaque surfaces, as in the games.
+                    material.surface_render_method = "BLENDED"
+                if shader.is_overlay or (
+                    shader.alpha_mode != "OPAQUE"
+                    and shader.blend_mode in self.lifted_blend_modes
+                ):
+                    self._lift_off_surface(material, shader)
         material["insomniac_cycles_material"] = self.cycles_materials
         material["insomniac_surface_material_channels"] = (
             self.surface_material_channels
@@ -866,7 +876,7 @@ class _MaterialFactory:
             and directional_lightmap is None
         ):
             return base_material
-        key = (zone_tuid, shader_tuid, lightmap_index)
+        key = (zone_tuid, shader_tuid, lightmap_index, vertex_colors)
         cached = self.terrain_materials.get(key)
         if cached is not None:
             return cached
@@ -1363,12 +1373,19 @@ class _MaterialFactory:
         prefix: str,
         node_label: str,
     ) -> None:
-        # A lit additive material keeps its alpha on the scale node.
+        # An additive material keeps its alpha on the scale node when it is
+        # lit, and as the emission strength when it is drawn full bright.
         alpha_socket = next(
             (
-                node.inputs[0]
+                node.inputs[
+                    0
+                    if node.name.startswith(_ADDITIVE_SCALE_PREFIX)
+                    else "Strength"
+                ]
                 for node in material.node_tree.nodes
-                if node.name.startswith(_ADDITIVE_SCALE_PREFIX)
+                if node.name.startswith(
+                    (_ADDITIVE_SCALE_PREFIX, _ADDITIVE_EMISSION_PREFIX)
+                )
             ),
             principled.inputs["Alpha"],
         )
@@ -1708,18 +1725,17 @@ class _MaterialFactory:
             principled.inputs["Alpha"],
         )
 
-    def _apply_overlay_output(
+    def _lift_off_surface(
         self,
         material: bpy.types.Material,
         shader: ShaderInfo,
     ) -> None:
-        """Draw an overlay reliably on the opaque surface it lies on.
+        """Separate a layer from the opaque surface it lies on.
 
         Many overlays share their triangles with that surface. Dithered
-        rendering then shows black where the overlay is clear, and Cycles
-        rays that pass the overlay miss the surface. The games draw overlays
-        after the opaque surfaces, which is what blended rendering does. The
-        lift, which leaves the mesh as it is, separates the two for Cycles.
+        rendering then shows black where the layer is clear, and Cycles rays
+        that pass the layer miss the surface. The lift is part of the
+        material and leaves the mesh as it is.
         """
 
         tree = material.node_tree
@@ -1745,7 +1761,6 @@ class _MaterialFactory:
             output.inputs["Displacement"],
         )
         material.displacement_method = "DISPLACEMENT"
-        material.surface_render_method = "BLENDED"
 
     def _apply_additive_output(
         self,
@@ -1828,7 +1843,7 @@ class _MaterialFactory:
         shader: ShaderInfo,
     ) -> bpy.types.NodeSocket:
         emission = tree.nodes.new("ShaderNodeEmission")
-        emission.name = f"Additive_Emission_{shader.tuid:016X}"
+        emission.name = f"{_ADDITIVE_EMISSION_PREFIX}{shader.tuid:016X}"
         emission.label = (
             f"{_reader_game_label(self.reader)} additive color x alpha"
         )
@@ -5219,7 +5234,9 @@ def _uv_animated_material(
     for link in list(links):
         if (
             link.from_node.bl_idname == "ShaderNodeTexCoord"
-            and link.from_node is not coordinates
+            # Not "is not": Blender wraps the same node anew on each access,
+            # and the mapping would be linked to itself.
+            and link.from_node != coordinates
             and link.from_socket.name == "UV"
         ):
             target = link.to_socket

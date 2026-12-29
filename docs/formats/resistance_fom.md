@@ -205,9 +205,8 @@ over character eyes. Many of these have a black albedo or a black color factor
 with full alpha, which adds nothing to the image except highlights. Blending
 would draw them as solid shapes.
 
-Mode `5` corresponds to TOD's soft-edged cutout, which that importer clips. RFoM
-also uses it for motion-blur discs and glass whose alpha is a gradient, so it
-stays blended here. Modes `1` and `3` are drawn as overlays on the opaque surface,
+Mode `5` corresponds to TOD's soft-edged mode. RFoM uses it for motion-blur discs
+and glass whose alpha is a gradient, so it is blended, as in the other games. Modes `1` and `3` are drawn as overlays on the opaque surface,
 as described in the [Resistance 2 format notes](resistance_2.md). None of these
 modes has been compared with the running game.
 

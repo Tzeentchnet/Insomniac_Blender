@@ -259,7 +259,7 @@ class RealRatchetTodIsoTests(unittest.TestCase):
                 self.assertEqual(triangle_count, 5998)
                 self.assertEqual(
                     alpha_modes,
-                    {"MASK": 10, "OPAQUE": 4, "BLEND": 1},
+                    {"MASK": 6, "OPAQUE": 4, "BLEND": 5},
                 )
 
                 vine = reader.read_shrub(0x017EB070).meshes[0]

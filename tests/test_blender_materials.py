@@ -105,6 +105,9 @@ if bpy is not None:
                 "RESISTANCE_2",
                 "RESISTANCE_3",
             }
+            self.material_lifted_blend_modes = (
+                frozenset((2, 5)) if game_id == "RATCHET_TOD" else frozenset()
+            )
             self.material_emission_disabled_control_mask = (
                 0x08 if game_id == "RESISTANCE_3" else 0
             )
@@ -392,7 +395,14 @@ class BlenderMaterialTests(unittest.TestCase):
 
     def test_overlay_is_blended_and_lifted_off_its_surface(self) -> None:
         for game_id in ("RATCHET_TOD", "RESISTANCE_2", "RESISTANCE_3"):
-            for mode, overlay in ((1, True), (3, True), (5, False), (6, False)):
+            tod = game_id == "RATCHET_TOD"
+            for mode, method, lifted in (
+                (1, "BLENDED", True),
+                (2, "BLENDED", tod),
+                (3, "BLENDED", True),
+                (5, "DITHERED", tod),
+                (6, "DITHERED", False),
+            ):
                 with self.subTest(game=game_id, mode=mode):
                     for material in tuple(bpy.data.materials):
                         bpy.data.materials.remove(material)
@@ -407,22 +417,24 @@ class BlenderMaterialTests(unittest.TestCase):
                     ).material(shader.tuid)
                     output = material.node_tree.nodes["Material Output"]
 
-                    self.assertEqual(material["insomniac_alpha_mode"], "BLEND")
+                    self.assertEqual(
+                        material["insomniac_alpha_mode"],
+                        "ADDITIVE" if mode == 2 else "BLEND",
+                    )
                     self.assertEqual(
                         (
                             material.surface_render_method,
                             material.displacement_method,
                             output.inputs["Displacement"].is_linked,
                         ),
-                        ("BLENDED", "DISPLACEMENT", True)
-                        if overlay
-                        else ("DITHERED", "BUMP", False),
+                        (method, "DISPLACEMENT" if lifted else "BUMP", lifted),
                     )
-                    self.assertTrue(
-                        material.node_tree.nodes[
-                            "Principled BSDF"
-                        ].inputs["Alpha"].is_linked
-                    )
+                    if mode != 2:
+                        self.assertTrue(
+                            material.node_tree.nodes[
+                                "Principled BSDF"
+                            ].inputs["Alpha"].is_linked
+                        )
 
     def test_rebuilt_overlay_loses_its_lift(self) -> None:
         overlay, textures = self._additive_shader(
@@ -448,13 +460,24 @@ class BlenderMaterialTests(unittest.TestCase):
     def test_clear_overlay_shows_the_surface_on_the_same_triangles(
         self,
     ) -> None:
+        for game_id, mode in (
+            ("RESISTANCE_2", 1),
+            ("RATCHET_TOD", 2),
+            ("RATCHET_TOD", 5),
+        ):
+            with self.subTest(game=game_id, mode=mode):
+                self.tearDown()
+                pixels = self._render_clear_layer(game_id, mode)
+                self.assertGreater(pixels[:, :3].min(), 0.9)
+
+    def _render_clear_layer(self, game_id: str, mode: int) -> np.ndarray:
         shader, textures = self._additive_shader(
             0x7A0,
-            material_word=0x0001_0000,
+            material_word=mode << 16,
         )
         textures[0x7A0].rgba[..., 3] = 0
         overlay = _MaterialFactory(
-            _MaterialReader("RESISTANCE_2", shader, textures),
+            _MaterialReader(game_id, shader, textures),
             True,
             [],
         ).material(shader.tuid)
@@ -510,8 +533,7 @@ class BlenderMaterialTests(unittest.TestCase):
             pixels = np.array(image.pixels[:]).reshape(-1, 4)
             bpy.data.images.remove(image)
         bpy.data.scenes.remove(scene)
-
-        self.assertGreater(pixels[:, :3].min(), 0.9)
+        return pixels
 
     def test_additive_color_factor_applies_in_the_standard_mode(self) -> None:
         # A white shield texture gets its color from the factor alone.
@@ -587,6 +609,62 @@ class BlenderMaterialTests(unittest.TestCase):
             )
         )
         self.assertFalse(principled.inputs["Alpha"].is_linked)
+
+    def test_full_bright_additive_variant_fades_by_coverage(self) -> None:
+        for game_id in ("RATCHET_TOD", "RESISTANCE_FOM"):
+            with self.subTest(game=game_id):
+                shader, textures = self._additive_shader(0x750)
+                material = _MaterialFactory(
+                    _MaterialReader(game_id, shader, textures),
+                    True,
+                    [],
+                ).vertex_lit_material(shader.tuid, variant_kind="TIE")
+                nodes = material.node_tree.nodes
+                fade = nodes["R3_TIE_Vertex_Alpha_Multiply"]
+
+                self.assertTrue(
+                    self._has_link(
+                        material,
+                        fade,
+                        nodes["Additive_Emission_000000000000002B"],
+                        "Strength",
+                    )
+                )
+                self.assertTrue(
+                    self._has_link(
+                        material,
+                        nodes["R3_TIE_Vertex_Color"],
+                        fade,
+                        1,
+                        from_socket="Alpha",
+                    )
+                )
+
+    def test_lightmapped_terrain_keeps_faded_and_solid_materials_apart(
+        self,
+    ) -> None:
+        shader, textures = self._additive_shader(
+            0x760,
+            material_word=0x0005_0000,
+        )
+        factory = _MaterialFactory(
+            _MaterialReader("RATCHET_TOD", shader, textures),
+            True,
+            [],
+        )
+        solid, faded = (
+            factory.terrain_material(
+                shader.tuid,
+                0,
+                7,
+                textures[0x760],
+                vertex_colors=vertex_colors,
+            )
+            for vertex_colors in (False, True)
+        )
+
+        self.assertNotIn("R3_Terrain_Vertex_Color", solid.node_tree.nodes)
+        self.assertIn("R3_Terrain_Vertex_Color", faded.node_tree.nodes)
 
     def test_color_textures_keep_rgb_independent_from_alpha(self) -> None:
         image = bpy.data.images.new(

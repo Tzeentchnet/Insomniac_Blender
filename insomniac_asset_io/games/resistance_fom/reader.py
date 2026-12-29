@@ -119,6 +119,7 @@ class ResistanceFomReader(RatchetTodReader):
     material_surface_channels_by_default = True
     material_base_color_factor_supported = False
     material_emission_uses_albedo = False
+    material_lifted_blend_modes = frozenset()
     # RFoM has no proven prototype name table; only instances are named.
     provides_source_names = False
     # RFoM lightmaps (0x5500) are not decoded yet.

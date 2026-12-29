@@ -195,7 +195,7 @@ These tests use synthetic failures and need no game data:
 - `test_extension_build.py` checks that hidden files and developer folders are
   left out of the package.
 - `test_blender_optional_geometry.py` checks that a saved material with animated
-  UVs does not bring a Scene with it.
+  UVs does not bring a Scene with it, and that its Mapping node reads the mesh UVs.
 
 ## Retail name tables and TOD rendering modes
 
@@ -212,9 +212,13 @@ method, then saves and reopens it. It also checks that R2 and R3 additive
 materials add the lit surface scaled by its alpha, that the color factor applies
 to additive materials only, and that Tie variants keep vertex light and alpha.
 For overlays (modes 1 and 3) it checks the Blended render method and the material
-displacement, and renders a small Cycles image in which a clear overlay shares its
-triangles with a bright surface. `test_resistance_3.py` checks which games import
-vertex light and coverage, and that R2 keeps the coverage only.
+displacement, and renders small Cycles images in which a clear overlay shares its
+triangles with a bright surface. It does the same for TOD modes 2 and 5. It also
+checks that additive glows fade by the vertex coverage, and that lightmapped terrain
+keeps faded and solid materials apart. `test_resistance_3.py` checks which games
+import vertex light and coverage, and that R2 keeps the coverage only.
+`test_ratchet_tod.py` checks that TOD Ties and UFrags import the coverage for blended
+surfaces and ignore it for opaque ones and cutouts.
 `test_blender_optional_geometry.py` verifies that instance GUIDs and mesh source
 names persist after save and reopen, that R2's unused lightmap indices do not split
 terrain materials, and that Tie material variants are chosen per mesh.

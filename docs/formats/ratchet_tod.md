@@ -171,6 +171,36 @@ Tie mesh records use stride `0x40`, static vertices use stride `0x14`, and
 the level-global shader index is at mesh offset `0x28`. Indices address
 `vertices.dat:0x9100` in `u16` units.
 
+### Vertex coverage
+
+Tie and UFrag vertices store light and coverage in the `i16` at `+0x06`, with the
+same packing as [Resistance 2](resistance_2.md#vertex-coverage). ReLunacy reports
+the same calculation in the game's Tie vertex shader (NPUA80965 executable). We had
+no decrypted TOD executable to check that against, but the values on our disc fit:
+
+- Of about 7 million Tie vertices, 99.4% of those with an opaque material have full
+  coverage.
+- Every blended mode has meshes that fade:
+
+| Mode | Tie meshes that fade | UFrags that fade |
+|---:|---:|---:|
+| `1` | 549 of 922 | 629 of 1,241 |
+| `2` | 274 of 546 | not counted |
+| `3` | 12 of 12 | not counted |
+| `5` | 102 of 556 | 256 of 712 |
+| `6` | 115 of 492 | 1,315 of 2,029 |
+
+The importer multiplies the material alpha by the coverage for modes `1`, `2`, `3`,
+`5`, and `6`. Additive materials fade their emission the same way. The same word of
+a Shrub vertex is not coverage.
+
+Cutouts (mode `4`) ignore the coverage. Two Kerchu City platform Ties (`0x155ED80`
+and `0x155F580`) have a coverage of `0` on every vertex, including the opaque parts,
+so it was probably never set. Applying it would remove their railings.
+
+The vertex light is not imported. It differs from `1.0` on 12% of Tie vertices, and
+ReLunacy reports that the game multiplies the baked light by it.
+
 ## Shaders and textures
 
 Section `0x5000` contains `0x80`-byte shaders:
@@ -199,13 +229,24 @@ the 10,521 shaders of all 20 levels:
 | `2` | Additive | additive (`SRC_ALPHA, ONE`) | 601 |
 | `3` | Scunge | alpha blend, drawn as an overlay | 3 |
 | `4` | Cutout | alpha clip | 285 |
-| `5` | SoftEdge | alpha clip (drawn in the opaque pass) | 915 |
+| `5` | SoftEdge | alpha blend | 915 |
 | `6` | Blended | alpha blend | 934 |
 
 Overlays are drawn after the opaque surface they lie on, as described in the
-[Resistance 2 format notes](resistance_2.md). Tie vertices store coverage at
-`+0x06`, as in R2, but it is not imported. On the mode `5` Ties of
-`apogee_space_station`, 39% of the vertices have a coverage of `0`.
+[Resistance 2 format notes](resistance_2.md).
+
+Mode `5` is not a plain cutout. Much of what uses it never reaches an alpha of
+`0.5`: weapon, visor, and dome glass, eye lenses, god rays, clouds, and the shells
+that make up Ratchet's fur. Clipping at `0.5` removed all of these. ReLunacy draws
+such surfaces twice. The parts above `0.5` write depth first, and then the whole
+gradient is blended. Blender's Dithered rendering is the closest match, so that is
+what the importer uses.
+
+On TOD, modes `2` and `5` often share their triangles with an opaque surface, as
+overlays do. Examples are the Rykan V lava (96% of its triangles), Cragmite
+waterfalls (73%), tree bark (49%), Kerchu City terrain (62%), and the Meridian City
+hologram (92%, mode `2`). The importer gives both modes the same 1 mm material
+displacement as overlays. The other games do not need it.
 
 The `0x10` byte is the key with which the Tie renderer picks a fragment
 shader. On all 10,521 shaders bit `0x08` is set exactly when a normal
@@ -354,7 +395,8 @@ TOD has one logical zone per level.
   at `0x40`/`0x44`, counts at `0x48`/`0x4A`, shader index at `0x50`, and
   position at `0x60`.
 - UFrag vertices use stride `0x18`; signed positions are scaled by
-  `0.9144 / 256` and UVs are half floats.
+  `0.9144 / 256` and UVs are half floats. The `i16` at `+0x06` holds the
+  [vertex coverage](#vertex-coverage).
 - `gameplay.dat:0x7340` contains `0x48`-byte Moby placements. Position,
   ZYX Euler rotation, uniform scale, and local Moby index are at
   `0x18`, `0x24`, `0x30`, and `0x3C`.

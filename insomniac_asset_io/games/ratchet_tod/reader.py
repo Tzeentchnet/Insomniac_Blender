@@ -35,6 +35,7 @@ from ..resistance_2.reader import (
     MAX_BONES,
     MAX_MESHES,
     Resistance2Reader,
+    _decode_vertex_coverage,
     _matrix_from_zyx,
 )
 from ..resistance_2.textures import decode_texture, texture_mip_size
@@ -104,16 +105,19 @@ GAMEPLAY_MOBY_STRIDE = 0x48
 
 # Shader record +0x11 rendering-mode byte. Byte names follow ReLunacy's
 # RenderingMode enum. Overlay (1) and Scunge (3) use an unsorted alpha-blend
-# pass and Additive (2) uses SRC_ALPHA, ONE. Cutout (4) and SoftEdge (5) draw
-# in the opaque pass and are clipped. Bytes 7 and 8 (BakedOnly/LitOnly) never
-# occur in the retail TOD shader tables.
+# pass and Additive (2) uses SRC_ALPHA, ONE. Cutout (4) is clipped. ReLunacy
+# draws SoftEdge (5) twice: the parts above 0.5 write depth, then the whole
+# gradient is blended. Bytes 7 and 8 (BakedOnly/LitOnly) never occur in the
+# retail TOD shader tables.
 TOD_RENDERING_MODES = {
     0: "OPAQUE",
     1: "BLEND",
     2: "ADDITIVE",
     3: "BLEND",
     4: "MASK",
-    5: "MASK",
+    # Much soft-edged glass and fur never reaches an alpha of 0.5, so a clip
+    # would remove it.
+    5: "BLEND",
     6: "BLEND",
 }
 
@@ -150,9 +154,9 @@ class RatchetTodReader(Resistance2Reader):
     # Many additive glows have no packed map, so nothing marks them as
     # emissive. They are drawn at full brightness.
     material_additive_uses_lighting = False
-    # TOD Ties store coverage too, but its use with TOD's clipped soft-edged
-    # materials has not been verified.
-    vertex_coverage = False
+    # Additive holograms, and soft-edged lava, waterfalls, bark, and wall
+    # strips.
+    material_lifted_blend_modes = frozenset((2, 5))
     provides_source_names = True
     # Baked lighting from main.dat 0x5400: one texture per lit Tie
     # placement (sampled through the Tie's Half2 lightmap-UV stream) and
@@ -609,6 +613,21 @@ class RatchetTodReader(Resistance2Reader):
     def _shader_count(self) -> int:
         return len(self.asset_pointers(AssetKind.SHADER))
 
+    def _uses_vertex_coverage(self, shader_index: int) -> bool:
+        """Return whether a mesh with this shader fades by its coverage.
+
+        Cutouts are left alone. Those of two Kerchu City platforms have a
+        coverage of zero throughout, as do the opaque parts of the same Ties,
+        so the value was probably never set. It would remove their railings.
+        """
+
+        return (
+            self.vertex_coverage
+            and shader_index < self._shader_count
+            and self.read_shader(shader_index).alpha_mode
+            in ("BLEND", "ADDITIVE")
+        )
+
     def _localized_shaders(
         self,
         meshes: list[MeshGeometry] | list[TerrainMesh],
@@ -942,6 +961,9 @@ class RatchetTodReader(Resistance2Reader):
                 len(shader_tuids),
                 self.main.endian,
                 f"Tie_{tuid:08X}",
+                decode_vertex_coverage=self._uses_vertex_coverage(
+                    shader_index
+                ),
             )
             if shader_index >= self._shader_count:
                 raise FormatError(
@@ -1883,6 +1905,18 @@ class RatchetTodReader(Resistance2Reader):
                 offset=8,
                 strides=(UFRAG_VERTEX_STRIDE, 2),
             ).astype(np.float32)
+            shader_index = self.main.u16(base + 0x50)
+            colors = None
+            if self._uses_vertex_coverage(shader_index):
+                colors = _decode_vertex_coverage(
+                    np.ndarray(
+                        shape=(vertex_count,),
+                        dtype=self.main.endian + "i2",
+                        buffer=vertices,
+                        offset=6,
+                        strides=(UFRAG_VERTEX_STRIDE,),
+                    )
+                )
             lightmap_index = self.main.u16(base + 0x4E)
             secondary_uvs = None
             if (
@@ -1910,11 +1944,12 @@ class RatchetTodReader(Resistance2Reader):
             terrain.append(
                 TerrainMesh(
                     tuid=self.main.u64(base),
-                    shader_index=self.main.u16(base + 0x50),
+                    shader_index=shader_index,
                     positions=positions,
                     uvs=uvs,
                     indices=indices,
                     secondary_uvs=secondary_uvs,
+                    colors=colors,
                     lightmap_index=(
                         lightmap_index
                         if secondary_uvs is not None

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from insomniac_asset_io.core.binary import IghwFile
 from insomniac_asset_io.core.errors import FormatError
 from insomniac_asset_io.core.source import GameSource
 from insomniac_asset_io.games.ratchet_tod.reader import RatchetTodReader
@@ -501,6 +502,52 @@ class RatchetTodReaderTests(unittest.TestCase):
                 gameplay = reader.read_gameplay_regions()[0]
                 self.assertEqual(gameplay.name, "art")
                 self.assertEqual(gameplay.moby_instances[0].asset_tuid, 0)
+
+    def test_blended_surfaces_import_vertex_coverage(self) -> None:
+        def read(mode: int, words: tuple[int, int, int]):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _write_fixture(root)
+                main = bytearray((root / "main.dat").read_bytes())
+                # The Tie uses the first shader, the terrain the second.
+                main[0x340 + 0x11] = main[0x3C0 + 0x11] = mode
+                (root / "main.dat").write_bytes(main)
+                vertices = bytearray((root / "vertices.dat").read_bytes())
+                base = IghwFile(bytes(vertices), label="fixture").section(
+                    0x9000
+                ).offset
+                for index, word in enumerate(words):
+                    for start, stride in ((0x40, 0x14), (0x80, 0x18)):
+                        struct.pack_into(
+                            ">h",
+                            vertices,
+                            base + start + index * stride + 6,
+                            word,
+                        )
+                (root / "vertices.dat").write_bytes(vertices)
+                with GameSource.open(root) as source:
+                    reader = RatchetTodReader(source)
+                    tie = reader.read_tie(
+                        reader.asset_pointers(AssetKind.TIE)[0].tuid
+                    )
+                    terrain = reader.read_zones()[0].terrain_meshes
+                    return tie.meshes[0].colors, terrain[0].colors
+
+        # Light 1 with coverage 0, light 0.5 with half coverage, full.
+        faded = (-0x4000, 0x2040, -0x3FFF)
+        for mode in (1, 2, 3, 5, 6):
+            for colors in read(mode, faded):
+                with self.subTest(mode=mode):
+                    np.testing.assert_allclose(colors[:, :3], 1.0)
+                    np.testing.assert_allclose(
+                        colors[:, 3],
+                        (0.0, 0.5, 127 / 0x80),
+                    )
+        for mode in (0, 4):
+            with self.subTest(mode=mode):
+                self.assertEqual(read(mode, faded), (None, None))
+        with self.subTest("covered everywhere"):
+            self.assertEqual(read(5, (-0x3FFF, 0x3FFF, 0x207F)), (None, None))
 
     def test_rejects_invalid_shrub_cluster_references(self) -> None:
         mutations = (

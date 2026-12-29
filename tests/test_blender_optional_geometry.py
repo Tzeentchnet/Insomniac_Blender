@@ -1556,6 +1556,14 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
             and node.inputs["Vector"].links[0].from_node == mapping
         ]
         self.assertEqual(len(animated), 1)
+        # A mapping that feeds itself renders the whole material black.
+        self.assertEqual(
+            [
+                link.from_node.name
+                for link in mapping.inputs["Vector"].links
+            ],
+            ["Insomniac_UV_Animation_Coordinates"],
+        )
         fcurves = variant.node_tree.animation_data.drivers
         self.assertEqual(len(fcurves), 3)
         self.assertTrue(

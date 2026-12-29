@@ -141,7 +141,8 @@ Corrections to the review below, from our `BCUS98127` and `BCUS98107` discs:
   SoftEdge (`5`) blended because some of its materials need an alpha gradient.
   R2 and R3 now map `2` to ADDITIVE as well, after the same review. They map `4`
   to MASK and every other non-zero byte to BLEND. Their SoftEdge materials were
-  reviewed too and stay blended, so the table cannot be shared with TOD.
+  reviewed too and stay blended. TOD now blends SoftEdge as well, so all four
+  games treat the byte the same way.
 
 ## Licensing and attribution
 
@@ -317,11 +318,11 @@ ReLunacy sources: `Loading/Shaders/RenderingMode.cs` and
 | Byte | Mode | New-engine treatment (QForce EBOOT) | ReLunacy renders as | Our TOD mapping | TOD shaders |
 |---|---|---|---|---|---|
 | `0x00` | Opaque | Opaque | Opaque | OPAQUE | 7,544 |
-| `0x01` | Overlay | Alpha blend, unsorted pass | Alpha blend | OPAQUE | 239 |
-| `0x02` | Additive | `SRC_ALPHA, ONE`, depth-sorted | Additive | OPAQUE | 601 |
-| `0x03` | Scunge | Alpha blend, unsorted pass | Alpha blend | unknown → opaque + warning | 3 |
+| `0x01` | Overlay | Alpha blend, unsorted pass | Alpha blend | BLEND | 239 |
+| `0x02` | Additive | `SRC_ALPHA, ONE`, depth-sorted | Additive | ADDITIVE | 601 |
+| `0x03` | Scunge | Alpha blend, unsorted pass | Alpha blend | BLEND | 3 |
 | `0x04` | Cutout | Opaque pass | Alpha clip | MASK | 285 |
-| `0x05` | SoftEdge | Opaque pass | Alpha blend | MASK | 915 |
+| `0x05` | SoftEdge | Opaque pass | Depth pass clipped at 0.5, then alpha blend | BLEND | 915 |
 | `0x06` | Blended | `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, depth-sorted | Alpha blend | BLEND | 934 |
 | `0x07` | BakedOnly | Not drawn by the Tie renderer | Opaque | unknown | 0 |
 | `0x08` | LitOnly | Not drawn by the Tie renderer | Opaque | unknown | 0 |
@@ -334,15 +335,16 @@ disc (10,521 in total).
   mapping is "reported by the user after independent investigation". The
   exact blending for Scunge, SoftEdge, Blended, BakedOnly, and LitOnly is
   marked unconfirmed.
-- ReLunacy's own renderer (`MaterialReader.ToRenderMode`) draws SoftEdge as
-  an alpha blend, although the EBOOT note puts it in the opaque pass. Our
-  MASK mapping for `0x05` agrees with the opaque-pass reading. Keep it.
+- ReLunacy's own renderer draws SoftEdge twice: a depth pass clipped at 0.5, then
+  an alpha blend. That fits the EBOOT note, which puts it in the opaque pass. We
+  first mapped `0x05` to MASK, but clipping alone removed glass, fur, and god rays
+  whose alpha never reaches 0.5. It is now BLEND.
 - Overlay and Additive cover 840 shaders, or 8% of the corpus. They are the
   main visible gain from this item.
 - Adaptation, in
   [ratchet_tod/reader.py](../insomniac_asset_io/games/ratchet_tod/reader.py)
   (rendering mode at shader `+0x11`):
-  - map `0x01`, `0x03`, and `0x06` to BLEND;
+  - map `0x01`, `0x03`, `0x05`, and `0x06` to BLEND;
   - add an ADDITIVE alpha mode, built in Blender as an Add Shader of
     Transparent and Emission, or with blended rendering;
   - `0x07`/`0x08` do not occur in TOD's shader table, so they need no

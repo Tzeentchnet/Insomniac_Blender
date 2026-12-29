@@ -247,7 +247,7 @@ class RatchetTodDebugNameTests(unittest.TestCase):
             2: "ADDITIVE",
             3: "BLEND",
             4: "MASK",
-            5: "MASK",
+            5: "BLEND",
             6: "BLEND",
             7: "OPAQUE",
         }
