@@ -427,6 +427,7 @@ def _decode_clip(
     *,
     profile: AnimationProfile = AnimationProfile.RESISTANCE_2,
     bind_untracked_rotations: bool = False,
+    position_unit: float = 1.0,
 ) -> DecodedClip:
     header = _effective_header(header, profile)
     frame_count = header.frame_count
@@ -564,7 +565,9 @@ def _decode_clip(
     rotations /= lengths
     rotations[invalid] = (0.0, 0.0, 0.0, 1.0)
 
-    position_scale = _quantization_scale(skeleton.translation_shift)
+    position_scale = (
+        _quantization_scale(skeleton.translation_shift) * position_unit
+    )
     scale_scale = _quantization_scale(skeleton.scale_shift)
     translations = np.broadcast_to(
         bind_t[None, :, :], (frame_count, bone_count, 3)
@@ -1029,7 +1032,14 @@ def decode_inline_animations(
     *,
     profile: AnimationProfile,
     label: str = "inline animations",
+    position_unit: float = 1.0,
 ) -> list[DecodedClip]:
+    """Decode clips whose headers sit inside a level file.
+
+    ``position_unit`` converts stored translations to the unit of
+    ``skeleton``, which supplies every untracked translation.
+    """
+
     ighw = IghwFile(data, label=label)
     clips: list[DecodedClip] = []
     for offset in offsets:
@@ -1040,6 +1050,7 @@ def decode_inline_animations(
                 _read_header(ighw, offset),
                 skeleton,
                 profile=profile,
+                position_unit=position_unit,
             )
         )
     return clips

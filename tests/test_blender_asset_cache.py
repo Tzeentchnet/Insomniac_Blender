@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,8 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -37,11 +40,15 @@ if bpy is not None:
         _transactional_replace,
         _unique_asset_pointers,
         _write_catalog_file,
+        generate_asset_library_v2,
     )
+    from insomniac_asset_io.core.errors import FormatError, InsomniacError
     from insomniac_asset_io.games.registry import get_game_adapter
     from insomniac_asset_io.games.resistance_2.formats import (
         AssetKind,
         AssetPointer,
+        MeshGeometry,
+        TieAsset,
     )
 
 
@@ -243,6 +250,140 @@ class BlenderAssetCacheTests(unittest.TestCase):
                 side_effect=PermissionError,
             ):
                 self.assertEqual(job.progress(), {"current": 3})
+
+    def _generate(self, root: Path, failures: dict[int, Exception]):
+        """Cache Ties 1, 2, and 3, where some raise when they are read."""
+
+        class Reader:
+            game_id = "RATCHET_TOD"
+            game_label = "Ratchet & Clank Future: Tools of Destruction"
+            asset_prefix = "TOD"
+            resource_prefix = "levels/one"
+            warnings: list[str] = []
+
+            def asset_pointers(self, kind):
+                if kind is not AssetKind.TIE:
+                    return ()
+                return tuple(
+                    AssetPointer(tuid=tuid, offset=0, length=0)
+                    for tuid in (1, 2, 3)
+                )
+
+            def read_tie(self, tuid):
+                self.warnings.append(f"note about {tuid}")
+                if tuid in failures:
+                    raise failures[tuid]
+                return TieAsset(
+                    tuid=tuid,
+                    meshes=[
+                        MeshGeometry(
+                            shader_index=0,
+                            positions=np.eye(3, dtype=np.float32),
+                            uvs=np.zeros((3, 2), dtype=np.float32),
+                            indices=np.arange(3, dtype=np.int32),
+                        )
+                    ],
+                    shader_tuids=(),
+                )
+
+            def consume_import_warnings(self):
+                warnings = tuple(self.warnings)
+                self.warnings.clear()
+                return warnings
+
+            def clear_texture_cache(self):
+                pass
+
+        iso = root / "game.iso"
+        iso.touch()
+        source = root / "source"
+        source.mkdir()
+        adapter = SimpleNamespace(
+            id="RATCHET_TOD",
+            label="Ratchet & Clank Future: Tools of Destruction",
+            cache_key="ratchet_tod",
+            level_local_asset_ids=True,
+            prepare_level=lambda *_args: source,
+            create_reader=lambda _source: Reader(),
+            catalog_identifier=lambda kind, tuid, level: (
+                f"{kind.name}:{level}:{tuid}"
+            ),
+        )
+        progress: list[dict[str, object]] = []
+        with mock.patch.object(
+            asset_cache_generation,
+            "get_game_adapter",
+            return_value=adapter,
+        ):
+            report = generate_asset_library_v2(
+                bpy.context,
+                game_id="RATCHET_TOD",
+                iso_path=iso,
+                level_name="one",
+                cache_directory=root / "cache",
+                options=AssetCacheOptions(
+                    materials=False,
+                    animations=False,
+                    generate_previews=False,
+                ),
+                progress=progress.append,
+            )
+        return report, progress
+
+    def test_unreadable_asset_does_not_stop_the_level(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            report, progress = self._generate(
+                Path(temporary),
+                {2: FormatError("synthetic truncated Tie")},
+            )
+            manifest = json.loads(
+                Path(report["manifest"]).read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(
+            (report["generated"], report["skipped"], report["ties"]),
+            (2, 1, 2),
+        )
+        self.assertEqual(
+            {asset["tuid"] for asset in manifest["assets"]},
+            {"0x0000000000000001", "0x0000000000000003"},
+        )
+        self.assertIn(
+            "Failed to cache TIE 0x0000000000000002: "
+            "synthetic truncated Tie",
+            manifest["warnings"],
+        )
+        # Reader notes stay with the asset that caused them.
+        third = next(
+            asset
+            for asset in manifest["assets"]
+            if asset["tuid"] == "0x0000000000000003"
+        )
+        self.assertEqual(third["warnings"], ["note about 3"])
+        self.assertIn(
+            (3, 3),
+            {(item.get("current"), item.get("total")) for item in progress},
+        )
+
+    def test_level_without_readable_assets_is_not_cached(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(
+                InsomniacError,
+                "None of the 3 assets in one could be read.*bad Tie",
+            ):
+                self._generate(
+                    root,
+                    {tuid: FormatError("bad Tie") for tuid in (1, 2, 3)},
+                )
+            self.assertEqual(list(root.rglob("manifest.json")), [])
+
+    def test_unexpected_error_still_stops_the_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(InsomniacError, "disk full"):
+                self._generate(root, {2: OSError("disk full")})
+            self.assertEqual(list(root.rglob("manifest.json")), [])
 
     def test_transaction_rolls_back_installed_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

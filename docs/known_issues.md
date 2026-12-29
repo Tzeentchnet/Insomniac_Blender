@@ -45,6 +45,11 @@ partial transparency rather than a hard cut. Its in-game appearance has not
 been verified. The vertex light has not been compared with the game, because
 RFoM lightmaps are not decoded yet.
 
+Additive materials (blend mode 2), such as lenses and the clear shells over
+character eyes, add their albedo to the image. Their reflections are not
+reproduced, so a lens with a black albedo is invisible in Blender. Soft-edged
+materials (mode 5) are drawn as ordinary blends.
+
 Shrub meshes and clustered placements are imported. Foliage branch geometry
 and sprite cards are imported from the first authored LOD. Runtime vegetation
 wind, shrub vertex colors, foliage custom normals, and camera-facing

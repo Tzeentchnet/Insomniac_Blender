@@ -33,7 +33,7 @@ from ..resistance_2.formats import (
     TieAsset,
     Zone,
 )
-from ..resistance_2.reader import MAX_BONES, MAX_MESHES, _matrix_from_zyx
+from ..resistance_2.reader import MAX_MESHES, _matrix_from_zyx
 from ..resistance_2.textures import texture_mip_size
 from ..level_environment import LevelEnvironment, parse_rfom_environment
 from ..class_names import (
@@ -93,6 +93,9 @@ GAMEPLAY_AREA_STRIDE = 0x60
 
 YARD_TO_METERS = np.float32(0.9144)
 REGION_SCALE = np.float32(YARD_TO_METERS / 256.0)
+# Used by lenses, lantern panes, and the clear shells over character eyes.
+# Many have a black, fully opaque albedo, so only their highlights show.
+BLEND_MODE_ADDITIVE = 2
 MAX_GAMEPLAY_INSTANCES = 1_000_000
 MAX_VEGETATION_INSTANCES = 1_000_000
 MAX_VEGETATION_INDICES = 10_000_000
@@ -113,6 +116,8 @@ class ResistanceFomReader(RatchetTodReader):
     engine_id = "V1"
     asset_prefix = "RFOM"
     animation_profile = AnimationProfile.RESISTANCE_FOM
+    # Unlike TOD, RFoM authors Mobys and their placements in yards.
+    moby_position_unit = float(YARD_TO_METERS)
     level_local_asset_ids = True
     material_surface_channels_by_default = True
     material_base_color_factor_supported = False
@@ -322,9 +327,12 @@ class ResistanceFomReader(RatchetTodReader):
     def read_moby(self, tuid: int) -> MobyAsset:
         pointer = self._pointer(AssetKind.MOBY, tuid)
         base = pointer.offset
-        bounding_sphere = (
-            *self.main.vec3(base),
-            self.main.f32(base + 0x0C),
+        bounding_sphere = tuple(
+            value * self.moby_position_unit
+            for value in (
+                *self.main.vec3(base),
+                self.main.f32(base + 0x0C),
+            )
         )
         animation_count = self.main.u16(base + 0x16)
         bangle_count = self.main.u16(base + 0x18)
@@ -333,7 +341,7 @@ class ResistanceFomReader(RatchetTodReader):
         bangles_offset = self.main.u32(base + 0x28)
         index_offset = self.main.u32(base + 0x34)
         vertex_offset = self.main.u32(base + 0x38)
-        mesh_scale = self.main.f32(base + 0x3C)
+        mesh_scale = self.main.f32(base + 0x3C) * self.moby_position_unit
 
         if bangle_count and not bangles_offset:
             raise FormatError(
@@ -477,11 +485,13 @@ class ResistanceFomReader(RatchetTodReader):
             if skeleton_offset
             else None
         )
-        if skeleton is not None and skeleton.bone_count > MAX_BONES:
-            raise FormatError(
-                f"Moby_{tuid:04X}: unreasonable skeleton size "
-                f"{skeleton.bone_count}"
-            )
+        if skeleton is not None:
+            for matrices in (
+                skeleton.bind_local,
+                skeleton.bind_world,
+                skeleton.bind_world_inverse,
+            ):
+                matrices[:, :3, 3] *= self.moby_position_unit
         animation_offsets: tuple[int, ...] = ()
         if animation_count:
             if not animations_offset:
@@ -967,6 +977,7 @@ class ResistanceFomReader(RatchetTodReader):
             self._shader_cache[tuid] = shader
             return shader
         base = self._pointer(AssetKind.SHADER, tuid).offset
+        material_word = self.main.u32(base + 0x1C)
         texture_ids = tuple(
             self.main.u32(base + offset) or None
             for offset in (0x20, 0x24, 0x28, 0x2C)
@@ -977,7 +988,7 @@ class ResistanceFomReader(RatchetTodReader):
             normal_texture_id=texture_ids[1],
             specular_texture_id=texture_ids[2],
             detail_texture_id=texture_ids[3],
-            material_word=self.main.u32(base + 0x1C),
+            material_word=material_word,
             material_values=tuple(
                 tuple(
                     self.main.f32(
@@ -989,6 +1000,11 @@ class ResistanceFomReader(RatchetTodReader):
                     for component_index in range(4)
                 )
                 for vector_index in range(5)
+            ),
+            alpha_mode_override=(
+                "ADDITIVE"
+                if (material_word >> 16) & 0xFF == BLEND_MODE_ADDITIVE
+                else None
             ),
         )
         self._shader_cache[tuid] = shader

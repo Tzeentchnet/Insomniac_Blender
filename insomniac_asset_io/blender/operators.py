@@ -16,6 +16,7 @@ from .asset_cache import (
     start_asset_cache_worker,
 )
 from .catalog_cache import run_catalog_worker
+from .datablocks import discard_failed_import
 from .importer import (
     AssetImportOptions,
     LevelImportOptions,
@@ -787,7 +788,10 @@ class INSOMNIAC_OT_import_asset(bpy.types.Operator):
                 asset,
             )
             preferences = _preferences(context)
-            with GameSource.open(source_path) as source:
+            with (
+                GameSource.open(source_path) as source,
+                discard_failed_import(context),
+            ):
                 reader = adapter.create_reader(source)
                 if not any(
                     pointer.tuid == asset.tuid
@@ -822,8 +826,8 @@ class INSOMNIAC_OT_import_asset(bpy.types.Operator):
                     options,
                     source_path=original_path,
                 )
-            if asset.kind is not AssetKind.SHADER:
-                _focus_imported_asset(context, result.root)
+                if asset.kind is not AssetKind.SHADER:
+                    _focus_imported_asset(context, result.root)
             _report_warnings(self, result.warnings)
             settings.last_message = result.summary()
             self.report({"INFO"}, settings.last_message)
@@ -972,7 +976,10 @@ class INSOMNIAC_OT_import_animation(bpy.types.Operator):
             )
             preferences = _preferences(context)
             selected_clip = int(self.clips[self.clip_index].identifier)
-            with GameSource.open(source_path) as source:
+            with (
+                GameSource.open(source_path) as source,
+                discard_failed_import(context),
+            ):
                 reader = _adapter(context).create_reader(source)
                 result = import_moby_animation(
                     context,
@@ -1028,7 +1035,10 @@ class INSOMNIAC_OT_import_level(bpy.types.Operator):
                 level_name,
             )
             preferences = _preferences(context)
-            with GameSource.open(source_path) as source:
+            with (
+                GameSource.open(source_path) as source,
+                discard_failed_import(context),
+            ):
                 reader = adapter.create_reader(source)
                 result = import_level(
                     context,
@@ -1353,11 +1363,13 @@ class INSOMNIAC_OT_rebuild_asset_library(bpy.types.Operator):
                 f"Asset cache completed with {warning_count} source "
                 f"warnings; see {report['manifest']}",
             )
+        skipped = int(report.get("skipped", 0))
         self.report(
             {"INFO"},
             f"Cached {report['assets']} assets for {report['level']} "
             f"in {library.name} ({report.get('generated', 0)} generated, "
-            f"{report.get('reused', 0)} reused)",
+            f"{report.get('reused', 0)} reused"
+            + (f", {skipped} unreadable and skipped)" if skipped else ")"),
         )
         return {"FINISHED"}
 

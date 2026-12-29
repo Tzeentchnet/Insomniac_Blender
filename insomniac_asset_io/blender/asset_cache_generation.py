@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 import uuid
 from collections.abc import Callable, Iterable
@@ -28,17 +29,18 @@ from .asset_cache import (
     _mark_action_asset,
     _mark_asset,
     _mark_material_asset,
-    _remove_new_datablocks,
     _safe_component,
-    _snapshot_datablocks,
     asset_library_path,
 )
+from .datablocks import remove_new_datablocks, snapshot_datablocks
 from .importer import (
     AssetImportOptions,
     import_materials,
     import_moby,
     import_static_asset,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 _STATIC_ASSET_KINDS = (
     AssetKind.TIE,
@@ -52,6 +54,21 @@ _ASSET_KIND_LABELS = {
     AssetKind.FOLIAGE: ("Foliage", "Foliage"),
     AssetKind.SHADER: ("Material", "Materials"),
 }
+
+
+class _UnreadableAssetError(InsomniacError):
+    """One source asset cannot be decoded; the rest of the level can."""
+
+
+def _cache_failure(label: str, exc: Exception) -> InsomniacError:
+    # Only a decode failure is limited to one asset. A full disk or a defect
+    # in the importer would affect the others too and must stop the worker.
+    error = (
+        _UnreadableAssetError
+        if isinstance(exc, InsomniacError)
+        else InsomniacError
+    )
+    return error(f"Failed to cache {label}: {exc}")
 
 
 def generate_asset_library_v2(
@@ -120,9 +137,33 @@ def generate_asset_library_v2(
     staged_asset_replacements: list[tuple[Path, Path]] = []
     generated_count = 0
     reused_count = 0
+    skipped_count = 0
     duplicate_pointer_count = 0
     current = 0
     total = 0
+
+    def skip_asset(
+        kind: AssetKind,
+        pointer: AssetPointer,
+        exc: _UnreadableAssetError,
+    ) -> None:
+        nonlocal current, skipped_count
+
+        LOGGER.warning("%s", exc)
+        warnings.append(str(exc))
+        # Otherwise the next asset would report this one's reader warnings.
+        consume_warnings = getattr(reader, "consume_import_warnings", None)
+        if callable(consume_warnings):
+            warnings.extend(consume_warnings())
+        skipped_count += 1
+        current += 1
+        _publish_progress(
+            progress,
+            phase="generate",
+            current=current,
+            total=total,
+            message=f"Skipped {kind.name} 0x{pointer.tuid:016X}",
+        )
 
     try:
         with GameSource.open(cached_level) as source:
@@ -175,21 +216,25 @@ def generate_asset_library_v2(
 
             for kind, pointers in pointers_by_kind.items():
                 for pointer in pointers:
-                    group, generated = _cache_geometry_asset(
-                        context=context,
-                        reader=reader,
-                        adapter=adapter,
-                        pointer=pointer,
-                        kind=kind,
-                        normalized_level=normalized_level,
-                        level_parts=level_parts,
-                        iso=iso,
-                        library_root=library_root,
-                        staged_library=staged_library,
-                        source_identity=source_identity,
-                        options=options,
-                        cached_groups=cached_groups,
-                    )
+                    try:
+                        group, generated = _cache_geometry_asset(
+                            context=context,
+                            reader=reader,
+                            adapter=adapter,
+                            pointer=pointer,
+                            kind=kind,
+                            normalized_level=normalized_level,
+                            level_parts=level_parts,
+                            iso=iso,
+                            library_root=library_root,
+                            staged_library=staged_library,
+                            source_identity=source_identity,
+                            options=options,
+                            cached_groups=cached_groups,
+                        )
+                    except _UnreadableAssetError as exc:
+                        skip_asset(kind, pointer, exc)
+                        continue
                     assets.extend(group)
                     warnings.extend(_group_warnings(group))
                     logical_id = _asset_logical_id(
@@ -257,18 +302,22 @@ def generate_asset_library_v2(
                     )
             elif material_pointers:
                 for pointer in material_pointers:
-                    group, generated = _cache_global_material_asset(
-                        reader=reader,
-                        adapter=adapter,
-                        pointer=pointer,
-                        normalized_level=normalized_level,
-                        level_parts=level_parts,
-                        library_root=library_root,
-                        staged_library=staged_library,
-                        source_identity=source_identity,
-                        options=options,
-                        cached_groups=cached_groups,
-                    )
+                    try:
+                        group, generated = _cache_global_material_asset(
+                            reader=reader,
+                            adapter=adapter,
+                            pointer=pointer,
+                            normalized_level=normalized_level,
+                            level_parts=level_parts,
+                            library_root=library_root,
+                            staged_library=staged_library,
+                            source_identity=source_identity,
+                            options=options,
+                            cached_groups=cached_groups,
+                        )
+                    except _UnreadableAssetError as exc:
+                        skip_asset(AssetKind.SHADER, pointer, exc)
+                        continue
                     assets.extend(group)
                     warnings.extend(_group_warnings(group))
                     logical_id = _asset_logical_id(
@@ -302,6 +351,12 @@ def generate_asset_library_v2(
                             f"SHADER 0x{pointer.tuid:016X}"
                         ),
                     )
+
+        if skipped_count and not assets:
+            raise InsomniacError(
+                f"None of the {skipped_count} assets in "
+                f"{normalized_level} could be read. {warnings[0]}"
+            )
 
         manifest = {
             "schema_version": ASSET_CACHE_SCHEMA_VERSION,
@@ -421,6 +476,7 @@ def generate_asset_library_v2(
         "animations": _count_kind(assets, "ANIMATION"),
         "generated": generated_count,
         "reused": reused_count,
+        "skipped": skipped_count,
         "duplicate_pointers_removed": duplicate_pointer_count,
         "warnings": len(warnings),
         "manifest": str(final_manifest),
@@ -471,7 +527,7 @@ def _cache_geometry_asset(
         if reused is not None:
             return [dict(record) for record in reused], False
 
-    snapshot = _snapshot_datablocks()
+    snapshot = snapshot_datablocks()
     try:
         import_options = AssetImportOptions(
             materials=options.materials,
@@ -589,12 +645,12 @@ def _cache_geometry_asset(
             group[0]["warnings"] = list(result.warnings)
         return group, True
     except Exception as exc:
-        raise InsomniacError(
-            f"Failed to cache {kind.name} "
-            f"0x{pointer.tuid:016X}: {exc}"
+        raise _cache_failure(
+            f"{kind.name} 0x{pointer.tuid:016X}",
+            exc,
         ) from exc
     finally:
-        _remove_new_datablocks(snapshot)
+        remove_new_datablocks(snapshot)
 
 
 def _cache_global_material_asset(
@@ -637,7 +693,7 @@ def _cache_global_material_asset(
     if reused is not None:
         return [dict(record) for record in reused], False
 
-    snapshot = _snapshot_datablocks()
+    snapshot = snapshot_datablocks()
     try:
         result = import_materials(
             reader,
@@ -687,12 +743,12 @@ def _cache_global_material_asset(
             record["warnings"] = list(result.warnings)
         return [record], True
     except Exception as exc:
-        raise InsomniacError(
-            f"Failed to cache Material "
-            f"0x{pointer.tuid:016X}: {exc}"
+        raise _cache_failure(
+            f"Material 0x{pointer.tuid:016X}",
+            exc,
         ) from exc
     finally:
-        _remove_new_datablocks(snapshot)
+        remove_new_datablocks(snapshot)
 
 
 def _generate_level_material_assets(
@@ -706,7 +762,7 @@ def _generate_level_material_assets(
     source_identity: dict[str, object],
     options: AssetCacheOptions,
 ) -> tuple[list[dict[str, object]], list[str]]:
-    snapshot = _snapshot_datablocks()
+    snapshot = snapshot_datablocks()
     try:
         result = import_materials(
             reader,
@@ -778,7 +834,7 @@ def _generate_level_material_assets(
             f"Failed to cache level materials: {exc}"
         ) from exc
     finally:
-        _remove_new_datablocks(snapshot)
+        remove_new_datablocks(snapshot)
 
 
 def _publish_progress(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import bpy
 
 from .action_range import (
@@ -20,6 +22,8 @@ from .properties import (
     unregister_scene_settings_persistence,
 )
 
+
+LOGGER = logging.getLogger(__name__)
 
 CLASSES = (
     *PREFERENCE_CLASSES,
@@ -58,10 +62,19 @@ def register() -> None:
         menu_added = True
         preferences = addon_preferences(bpy.context)
         if preferences is not None:
-            ensure_asset_library_registered(
-                bpy.context,
-                bpy.path.abspath(preferences.asset_cache_directory),
-            )
+            try:
+                ensure_asset_library_registered(
+                    bpy.context,
+                    bpy.path.abspath(preferences.asset_cache_directory),
+                )
+            except OSError as exc:
+                # The preference that fixes this is only reachable while the
+                # extension is enabled.
+                LOGGER.warning(
+                    "The Asset Browser library was not registered because "
+                    "the cache directory is unavailable: %s",
+                    exc,
+                )
     except Exception:
         if menu_added:
             bpy.types.TOPBAR_MT_file_import.remove(_import_menu)

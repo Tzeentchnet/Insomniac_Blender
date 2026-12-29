@@ -133,7 +133,9 @@ in every nonconstant payload.
 Placement scale is checked against data the reader does not use. After import,
 RFoM level20 Ties match their level-collision extents at a median ratio of
 `1.000`, TOD Ties match their stored placement spheres, and R2/R3 Shrubs match
-their stored bounding boxes and rest on the terrain.
+their stored bounding boxes and rest on the terrain. Copies of an RFoM Moby that
+the level places flush, side by side, are one mesh extent apart. All 155 level20
+Mobys, with their rigs and 156 clips, convert by the same single factor.
 
 A separate direct scan of all 54 R2/R3 cached-level archives validates 59 R2
 and 28 R3 Foliage references, covering all 26 and 13 unique payloads without
@@ -162,6 +164,23 @@ false runtime-billboarding markers intact. Its matching PNG shows both
 custom-normal lighting and a review-only RGB visualization of the decoded
 source vectors. The JSON report records the exact vertex, triangle,
 attribute, normal-range, and persistence results.
+
+## Failure handling
+
+These tests use synthetic failures and need no game data:
+
+- `test_iso.py` interrupts an extraction and checks that the partial cache is not
+  reused, and that level names such as `C:/lobby` are rejected.
+- `test_blender_asset_cache.py` checks that one unreadable asset is skipped with
+  a warning, that a level without readable assets is not cached, and that an
+  unexpected error such as a full disk still stops the worker.
+- `test_blender_rig.py` imports a Moby whose animation set cannot be read.
+- `test_blender_settings.py` runs a level import that fails late and checks that
+  the file, World, frame, and selection are unchanged. It also reopens a saved
+  file to check its frame range, and registers the extension without its cache
+  drive.
+- `test_blender_optional_geometry.py` checks that a saved material with animated
+  UVs does not bring a Scene with it.
 
 ## Retail name tables and TOD rendering modes
 

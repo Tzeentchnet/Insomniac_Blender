@@ -1505,6 +1505,14 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
         )
         self.assertIs(again.mesh.materials[1], variant)
 
+        # A cached asset must not carry the Scene it was generated in.
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary) / "material.blend"
+            bpy.data.libraries.write(str(library), {variant})
+            with bpy.data.libraries.load(str(library)) as (stored, _loaded):
+                self.assertEqual(list(stored.scenes), [])
+                self.assertEqual(list(stored.materials), [variant.name])
+
     def test_optional_geometry_uses_dedicated_collections(self) -> None:
         result = import_moby(
             bpy.context,

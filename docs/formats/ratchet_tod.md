@@ -129,6 +129,10 @@ The static vertex stride is `0x14`; skinned vertices use `0x1C`. Position,
 half-float UV, skin palette, and weight decoding reuse the verified semantic
 mesh output used by the newer PS3 adapters.
 
+Positions are `raw * scale`, in meters, like the Moby placements. Breakable
+crates placed flush sit 1.000 to 1.02 mesh extents apart on five levels. This
+differs from TOD Ties and from RFoM Mobys, which are in yards.
+
 ## Inline animations
 
 Moby animation tables contain absolute `main.dat` pointers to the same

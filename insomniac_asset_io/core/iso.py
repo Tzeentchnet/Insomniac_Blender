@@ -509,12 +509,25 @@ def find_iso(source_path: str | Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
+def _is_portable_path_part(part: str) -> bool:
+    """Return whether a level folder name stays one folder on every OS.
+
+    Windows reads ``C:`` as a drive and drops trailing dots and spaces, so
+    such a part could move the level outside the cache directory.
+    """
+
+    return bool(part) and part[-1] not in ". " and not any(
+        character in '<>:"|?*' or ord(character) < 0x20
+        for character in part
+    )
+
+
 def _level_path(level_name: str, game_label: str) -> PurePosixPath:
     level = PurePosixPath(level_name.strip().replace("\\", "/"))
     if (
         not level.parts
         or level.is_absolute()
-        or any(part in ("", ".", "..") for part in level.parts)
+        or not all(_is_portable_path_part(part) for part in level.parts)
     ):
         raise InsomniacError(
             f"Invalid {game_label} level name: {level_name!r}"
@@ -1254,6 +1267,14 @@ def prepare_game_level(
             if member not in trusted_resources or not path.is_file()
         }
     else:
+        # The old record must not outlive the first replaced archive: after an
+        # interrupted refresh it would vouch for files from another source.
+        try:
+            provenance_path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise InsomniacError(
+                f"Could not replace the cache record {provenance_path}: {exc}"
+            ) from exc
         pending = dict(zip(members, expected))
     global_outputs = dict(
         zip(

@@ -13,6 +13,7 @@ from insomniac_asset_io.core.errors import InsomniacError
 from insomniac_asset_io.core.iso import (
     extract_game_iso_member,
     find_resistance_2_iso,
+    game_level_cache_root,
     list_game_levels,
     list_resistance_2_levels,
     list_resistance_3_levels,
@@ -866,6 +867,93 @@ class Resistance2IsoTests(unittest.TestCase):
                 self.assertTrue(adapter.is_level_cached(cache, "lobby"))
 
         self.assertEqual(extract.call_count, 2)
+
+    def test_interrupted_refresh_is_not_trusted_afterwards(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            iso = root / "game.iso"
+            cache = root / "cache"
+            state = {"payload": b"first", "fail_after": None}
+
+            def extract_members(_iso, outputs, *, game_label):
+                for index, path in enumerate(outputs.values()):
+                    if index == state["fail_after"]:
+                        raise InsomniacError("synthetic interruption")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(state["payload"])
+
+            with mock.patch(
+                "insomniac_asset_io.core.iso.extract_game_iso_members",
+                side_effect=extract_members,
+            ):
+                iso.write_bytes(b"first image")
+                level = prepare_resistance_2_level(iso, "lobby", cache)
+                first_stat = iso.stat()
+
+                iso.write_bytes(b"second, different image")
+                state.update(payload=b"second", fail_after=1)
+                with self.assertRaisesRegex(
+                    InsomniacError,
+                    "synthetic interruption",
+                ):
+                    prepare_resistance_2_level(iso, "lobby", cache)
+
+                # Selecting the first ISO again must not reuse the mixture.
+                iso.write_bytes(b"first image")
+                os.utime(
+                    iso,
+                    ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns),
+                )
+                state.update(payload=b"first", fail_after=None)
+                prepare_resistance_2_level(iso, "lobby", cache)
+                contents = {
+                    path.read_bytes()
+                    for path in cache.rglob("*.psarc")
+                }
+                self.assertTrue(level.is_file())
+
+        self.assertEqual(contents, {b"first"})
+
+    def test_rejects_level_names_that_leave_the_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for name in (
+                "",
+                "/lobby",
+                "..",
+                "../lobby",
+                "C:",
+                "C:/lobby",
+                "maps/D:",
+                "maps/.. ",
+                "maps/...",
+                "lobby.",
+                "lobby*",
+                "lobby\x01",
+            ):
+                with (
+                    self.subTest(name=name),
+                    self.assertRaisesRegex(InsomniacError, "level name"),
+                ):
+                    game_level_cache_root(
+                        temporary,
+                        name,
+                        cache_key="resistance_2",
+                        game_label="Resistance 2",
+                    )
+
+            for name in ("bay area", "chicxulub/chicxulub", "level20"):
+                with self.subTest(name=name):
+                    root = game_level_cache_root(
+                        temporary,
+                        name,
+                        cache_key="resistance_2",
+                        game_label="Resistance 2",
+                    )
+                    self.assertTrue(
+                        root.is_relative_to(
+                            Path(temporary) / "resistance_2"
+                        )
+                    )
 
     def test_failed_refresh_does_not_write_cache_provenance(self):
         with tempfile.TemporaryDirectory() as temporary:

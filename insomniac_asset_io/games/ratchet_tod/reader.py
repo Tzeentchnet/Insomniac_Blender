@@ -140,6 +140,9 @@ class RatchetTodReader(Resistance2Reader):
     engine_id = "V1"
     asset_prefix = "TOD"
     animation_profile = AnimationProfile.RATCHET_TOD
+    # TOD Mobys are authored in meters; copies placed flush sit exactly one
+    # mesh extent apart. Ties, terrain, and vegetation are in yards.
+    moby_position_unit = 1.0
     level_local_asset_ids = True
     material_surface_channels_by_default = True
     material_base_color_factor_supported = False
@@ -847,6 +850,7 @@ class RatchetTodReader(Resistance2Reader):
             moby.skeleton,
             profile=self.animation_profile,
             label=f"{self.main_path}: Moby_{moby.tuid:04X} animations",
+            position_unit=self.moby_position_unit,
         )
 
     def read_tie(self, tuid: int) -> TieAsset:

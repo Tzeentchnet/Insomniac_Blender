@@ -2995,6 +2995,16 @@ class _MaterialFactory:
             image.colorspace_settings.name = colorspace
 
 
+def _collect_reader_warnings(reader: object, warnings: list[str]) -> None:
+    """Move the reader's pending warnings to the import that caused them."""
+
+    consume_warnings = getattr(reader, "consume_import_warnings", None)
+    if callable(consume_warnings):
+        for warning in consume_warnings():
+            if warning not in warnings:
+                warnings.append(warning)
+
+
 def import_materials(
     reader: Resistance2Reader,
     shader_tuids: Iterable[int],
@@ -3015,11 +3025,7 @@ def import_materials(
     for material in materials:
         material.use_fake_user = True
     factory.release_decoded_textures()
-    consume_warnings = getattr(reader, "consume_import_warnings", None)
-    if callable(consume_warnings):
-        for warning in consume_warnings():
-            if warning not in warnings:
-                warnings.append(warning)
+    _collect_reader_warnings(reader, warnings)
     return MaterialImportResult(
         materials=materials,
         images=tuple(dict.fromkeys(factory.images.values())),
@@ -3328,7 +3334,14 @@ def import_moby(
         and armature is not None
         and asset.animset_hash is not None
     ):
-        clips = reader.read_animations(asset)
+        try:
+            clips = reader.read_animations(asset)
+        except InsomniacError as exc:
+            # The model, rig, and materials are complete without the clips.
+            message = f"{asset.name}: animations were skipped: {exc}"
+            LOGGER.warning(message)
+            warnings.append(message)
+            clips = []
         if options.animation_clip_limit:
             clips = clips[: options.animation_clip_limit]
         _create_actions(
@@ -3348,11 +3361,7 @@ def import_moby(
                 clip,
                 clip_index,
             )
-    consume_warnings = getattr(reader, "consume_import_warnings", None)
-    if callable(consume_warnings):
-        for warning in consume_warnings():
-            if warning not in warnings:
-                warnings.append(warning)
+    _collect_reader_warnings(reader, warnings)
     return ImportResult(
         root=root,
         objects=(3 if armature else 2) + optional_object_count,
@@ -3418,9 +3427,7 @@ def import_moby_animation(
         clip_index,
     )
     warnings: list[str] = []
-    consume_warnings = getattr(reader, "consume_import_warnings", None)
-    if callable(consume_warnings):
-        warnings.extend(consume_warnings())
+    _collect_reader_warnings(reader, warnings)
     return ImportResult(
         root=root,
         objects=2,
@@ -3874,6 +3881,7 @@ def import_static_asset(
     obj.parent = root
     obj["insomniac_asset_tuid"] = f"0x{asset.tuid:016X}"
     obj["insomniac_asset_kind"] = kind.name
+    _collect_reader_warnings(reader, warnings)
     return ImportResult(
         root=root,
         objects=2,
@@ -5003,9 +5011,10 @@ def _uv_animated_material(
         ):
             variable = driver.variables.new()
             variable.name = variable_name
-            variable.type = "SINGLE_PROP"
-            variable.targets[0].id_type = "SCENE"
-            variable.targets[0].id = bpy.context.scene
+            # Follow whichever scene uses the material. A direct Scene
+            # pointer would pull that whole Scene into every cached asset.
+            variable.type = "CONTEXT_PROP"
+            variable.targets[0].context_property = "ACTIVE_SCENE"
             variable.targets[0].data_path = path
         driver.expression = expression
 

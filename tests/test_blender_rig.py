@@ -32,6 +32,7 @@ if bpy is not None:
         import_moby,
         import_moby_animation,
     )
+    from insomniac_asset_io.core.errors import FormatError
     from insomniac_asset_io.core.source import GameSource
     from insomniac_asset_io.games.resistance_2.animations import (
         _compose_r3_overlays,
@@ -305,6 +306,81 @@ class BlenderRigTests(unittest.TestCase):
         )
         self.assertEqual(action["insomniac_animation_name"], "selected")
         self.assertEqual(action["insomniac_animation_index"], 0)
+
+    def test_unreadable_animations_do_not_block_the_model(self) -> None:
+        bind = np.identity(4, dtype=np.float32)[None]
+        moby = MobyAsset(
+            tuid=0x23,
+            name="Broken_Animset",
+            meshes=[],
+            bounding_sphere=(0.0, 0.0, 0.0, 1.0),
+            shader_tuids=(),
+            skeleton=Skeleton(
+                root_bone=0,
+                bones=(Bone(0, -1, 0xFFFF, 0xFFFF),),
+                bind_local=bind.copy(),
+                bind_world=bind.copy(),
+                bind_world_inverse=bind.copy(),
+                scale_shift=0,
+                translation_shift=0,
+            ),
+            animset_hash=1,
+            bind_pose_inverse_offset=0,
+        )
+
+        class Reader:
+            game_id = "RESISTANCE_3"
+            game_label = "Resistance 3"
+            engine_id = "V2"
+            asset_prefix = "R3"
+            resource_prefix = "levels/test"
+
+            @staticmethod
+            def read_moby(_tuid):
+                return moby
+
+            @staticmethod
+            def read_animations(_moby):
+                raise FormatError("synthetic bone count mismatch")
+
+        options = AssetImportOptions(
+            materials=False,
+            animations=True,
+            convert_axes=False,
+        )
+        result = import_moby(
+            bpy.context,
+            Reader(),
+            moby.tuid,
+            options,
+            source_path="test",
+        )
+
+        self.assertEqual(result.actions, 0)
+        self.assertEqual(
+            result.warnings,
+            [
+                "Broken_Animset: animations were skipped: "
+                "synthetic bone count mismatch"
+            ],
+        )
+        self.assertIn(
+            "ARMATURE",
+            {
+                item.type
+                for item in result.root.users_collection[0].objects
+            },
+        )
+        # An explicit request for one clip still reports the failure.
+        with self.assertRaisesRegex(FormatError, "bone count mismatch"):
+            import_moby_animation(
+                bpy.context,
+                Reader(),
+                moby.tuid,
+                0,
+                options,
+                source_path="test",
+            )
 
     def test_scaled_bind_frame_does_not_deform_mesh(self) -> None:
         collection = self._collection()

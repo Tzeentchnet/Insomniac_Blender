@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ except ModuleNotFoundError:
 if bpy is not None:
     from insomniac_asset_io.blender import operators, register, unregister
     from insomniac_asset_io.blender import properties as scene_properties
+    from insomniac_asset_io.core.errors import FormatError
     from insomniac_asset_io.games.catalog import CatalogAsset, GameCatalog
     from insomniac_asset_io.games.resistance_2.formats import AssetKind
 
@@ -100,6 +102,180 @@ class BlenderSettingsTests(unittest.TestCase):
             bpy.data.objects.remove(armature, do_unlink=True)
             bpy.data.armatures.remove(armature_data)
             bpy.data.actions.remove(action)
+
+    def test_opening_a_file_keeps_its_frame_range(self) -> None:
+        scene = bpy.context.scene
+        armature_data = bpy.data.armatures.new("Saved_Rig")
+        armature = bpy.data.objects.new("Saved_Rig", armature_data)
+        scene.collection.objects.link(armature)
+        actions = []
+        for name, end in (("Saved_Action", 40.0), ("Other_Action", 60.0)):
+            action = bpy.data.actions.new(name)
+            action["insomniac_frame_rate"] = 30.0
+            action.frame_range = (1.0, end)
+            action.slots.new("OBJECT", armature.name)
+            action.use_fake_user = True
+            actions.append(action)
+        armature.animation_data_create()
+        bpy.context.view_layer.objects.active = armature
+        armature.animation_data.action = actions[0]
+        bpy.context.view_layer.update()
+        self.assertEqual(scene.frame_end, 40)
+        # The user trims the range and saves.
+        scene.frame_start = 10
+        scene.frame_end = 20
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "trimmed.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=path)
+            try:
+                bpy.ops.wm.open_mainfile(filepath=path)
+                scene = bpy.context.scene
+                armature = bpy.data.objects["Saved_Rig"]
+                armature.location.x = 1.0
+                bpy.context.view_layer.update()
+                self.assertEqual((scene.frame_start, scene.frame_end), (10, 20))
+
+                # Enabling the extension in an open file changes nothing.
+                unregister()
+                register()
+                armature.location.x = 2.0
+                bpy.context.view_layer.update()
+                self.assertEqual((scene.frame_start, scene.frame_end), (10, 20))
+
+                # Choosing another Action still updates the range.
+                armature.animation_data.action = bpy.data.actions[
+                    "Other_Action"
+                ]
+                bpy.context.view_layer.update()
+                self.assertEqual((scene.frame_start, scene.frame_end), (1, 60))
+            finally:
+                bpy.ops.wm.read_homefile(use_empty=True)
+
+    def test_registers_without_the_cache_drive(self) -> None:
+        unregister()
+        preferences = SimpleNamespace(asset_cache_directory="Q:/missing")
+        with (
+            mock.patch(
+                "insomniac_asset_io.blender.addon_preferences",
+                return_value=preferences,
+            ),
+            mock.patch(
+                "insomniac_asset_io.blender.ensure_asset_library_registered",
+                side_effect=FileNotFoundError("synthetic missing drive"),
+            ),
+            self.assertLogs(
+                "insomniac_asset_io.blender",
+                level="WARNING",
+            ) as logs,
+        ):
+            register()
+
+        self.assertIn("synthetic missing drive", logs.output[0])
+        self.assertTrue(hasattr(bpy.types.Scene, "insomniac_asset_io"))
+
+    def test_failed_import_leaves_the_file_unchanged(self) -> None:
+        scene = bpy.context.scene
+        view_layer = bpy.context.view_layer
+        world = bpy.data.worlds.new("User_World")
+        scene.world = world
+        user_object = bpy.data.objects.new("User_Object", None)
+        scene.collection.objects.link(user_object)
+        view_layer.objects.active = user_object
+        user_object.select_set(True)
+        scene.frame_set(7)
+        kinds = (
+            "armatures",
+            "collections",
+            "curves",
+            "lights",
+            "materials",
+            "meshes",
+            "objects",
+            "worlds",
+        )
+
+        def contents():
+            return {
+                kind: {item.name for item in getattr(bpy.data, kind)}
+                for kind in kinds
+            }
+
+        before = contents()
+
+        def partial_import(context, *_args, **_kwargs):
+            collection = bpy.data.collections.new("Partial")
+            context.scene.collection.children.link(collection)
+            for data in (
+                bpy.data.meshes.new("Partial"),
+                bpy.data.curves.new("Partial", "CURVE"),
+                bpy.data.lights.new("Partial", "SUN"),
+                bpy.data.armatures.new("Partial"),
+            ):
+                obj = bpy.data.objects.new("Partial", data)
+                collection.objects.link(obj)
+            bpy.data.materials.new("Partial")
+            context.scene.world = bpy.data.worlds.new("Partial")
+            context.scene.frame_set(3)
+            user_object.select_set(False)
+            context.view_layer.objects.active = obj
+            bpy.ops.object.mode_set(mode="EDIT")
+            raise FormatError("synthetic late failure")
+
+        adapter = SimpleNamespace(
+            supports_levels=True,
+            create_reader=lambda _source: object(),
+        )
+        settings = scene.insomniac_asset_io
+        try:
+            with (
+                mock.patch.object(operators, "_adapter", return_value=adapter),
+                mock.patch.object(
+                    operators,
+                    "_catalog",
+                    return_value=SimpleNamespace(
+                        levels=(settings.level_id,)
+                    ),
+                ),
+                mock.patch.object(
+                    operators,
+                    "_resolved_level_source",
+                    return_value=(str(ROOT), str(ROOT)),
+                ),
+                mock.patch.object(
+                    operators,
+                    "_preferences",
+                    return_value=mock.MagicMock(),
+                ),
+                mock.patch.object(
+                    operators,
+                    "cycles_materials_enabled",
+                    return_value=False,
+                ),
+                mock.patch.object(
+                    operators,
+                    "import_level",
+                    side_effect=partial_import,
+                ) as import_level,
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    "synthetic late failure",
+                ),
+            ):
+                bpy.ops.insomniac.import_level()
+
+            import_level.assert_called_once()
+            self.assertEqual(contents(), before)
+            self.assertEqual(scene.world, world)
+            self.assertEqual(scene.frame_current, 7)
+            self.assertEqual(view_layer.objects.active, user_object)
+            self.assertTrue(user_object.select_get())
+            self.assertEqual(bpy.context.mode, "OBJECT")
+        finally:
+            scene.world = None
+            scene.frame_set(1)
+            bpy.data.objects.remove(user_object, do_unlink=True)
+            bpy.data.worlds.remove(world)
 
     def test_user_choices_survive_new_file(self) -> None:
         original_scene = bpy.context.scene

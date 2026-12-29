@@ -117,6 +117,15 @@ Moby geometry addresses raw `ps3leveltexs.dat`. Static vertices have stride
 `0x14`; skinned vertices have stride `0x1C`. The shared semantic mesh decoder
 handles signed scaled positions, half-float UVs, palettes, and weights.
 
+Positions are `raw * scale * 0.9144`: Mobys are authored in yards, like their
+placements. The bounding sphere, skeleton bind translations, and animated
+translations use the same unit and conversion. Two measurements show this.
+Copies of `Moby_072C` placed flush on `level60` sit 0.9995, 1.0009, and 1.0015
+mesh extents apart on the three axes, in the placement's own unit. Props stored
+both as a Moby and as a Tie, matched by their UVs, have the same raw size in 66
+of 74 cases on four levels, and Ties are in yards. TOD differs: its Mobys are in
+meters.
+
 ## Inline animations
 
 Each Moby header points to an array of absolute
@@ -173,7 +182,22 @@ Section `0x5001` contains `0x80`-byte Material V1 records:
 
 Texture references are byte offsets of `0x5300` records. The reader retains
 the complete four-byte material control word and all five parameter vectors.
-Blend mode `4` is masked, nonzero modes are blended, and zero is opaque.
+
+| Blend mode | Blender alpha mode |
+|---:|---|
+| `0` | opaque |
+| `2` | additive |
+| `4` | masked |
+| other | blended |
+
+Mode `2` covers scope and headlamp lenses, lantern panes, and the clear shells
+over character eyes. Many of these have a black albedo with full alpha, which
+adds nothing to the image except highlights. Blending would draw them as solid
+black.
+
+Mode `5` corresponds to TOD's soft-edged cutout, which that importer clips. RFoM
+also uses it for motion-blur discs and glass whose alpha is a gradient, so it
+stays blended here. None of these modes has been compared with the running game.
 
 Section `0x5300` contains `0x20`-byte Texture V1 records. Pixel offset, mip
 count, full format byte, width, and height are at `0x00`, `0x04`, `0x06`,

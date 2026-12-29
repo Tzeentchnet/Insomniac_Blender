@@ -136,10 +136,12 @@ Corrections to the review below, from our `BCUS98127` and `BCUS98107` discs:
   R2/R3 once the class number is located in their Moby records.
 - **Rendering modes (item 4).** The byte at `material_word >> 16` has the
   same 0–6 range in RFoM, R2, and R3. For example, R2 has 132 and R3 has 73
-  Additive (`2`) shaders on the cached levels, and RFoM level20 has 8. These
-  games still map `4` to MASK and every other non-zero byte to BLEND. Before
-  sharing the TOD table, review a few Additive and SoftEdge (`5`) materials
-  visually in each game.
+  Additive (`2`) shaders on the cached levels, and RFoM level20 has 8. RFoM
+  now maps `2` to ADDITIVE after a review of the parts that use it, and keeps
+  SoftEdge (`5`) blended because some of its materials need an alpha gradient.
+  R2 and R3 still map `4` to MASK and every other non-zero byte to BLEND.
+  Review a few Additive and SoftEdge materials in each before sharing the
+  table.
 
 ## Licensing and attribution
 

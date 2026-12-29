@@ -501,6 +501,73 @@ class ResistanceFomReaderTests(unittest.TestCase):
                 self.assertEqual(gameplay.areas[0].trigger_indices, (0,))
                 self.assertEqual(gameplay.areas[0].flags, 14)
 
+    def test_converts_moby_mesh_rig_and_clip_from_yards(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_fixture(root)
+            main_path = root / "ps3levelmain.dat"
+            main = bytearray(main_path.read_bytes())
+            struct.pack_into(">4f", main, 0x200, 1.0, 2.0, 3.0, 4.0)
+            _matrix(main, 0x6B0, (1.0, 2.0, 3.0))
+            _matrix(main, 0x6F0, (-1.0, -2.0, -3.0))
+            # Replace one rotation track with bone 0's X position.
+            struct.pack_into(">H", main, 0x810, _track_mask(0, 0, kind=2))
+            struct.pack_into(">h", main, 0x880, 0x4000)
+            main_path.write_bytes(main)
+            with GameSource.open(root) as source:
+                reader = ResistanceFomReader(source)
+                moby = reader.read_moby(0x123)
+                clip = reader.read_animations(moby)[0]
+
+        yard = 0.9144
+        np.testing.assert_allclose(
+            moby.bounding_sphere,
+            np.asarray((1.0, 2.0, 3.0, 4.0)) * yard,
+        )
+        extent = moby.meshes[0].positions.max(axis=0)
+        np.testing.assert_allclose(extent[:2], (yard, yard), rtol=1e-6)
+        skeleton = moby.skeleton
+        for matrices in (skeleton.bind_world, skeleton.bind_local):
+            np.testing.assert_allclose(
+                matrices[0, :3, 3],
+                np.asarray((1.0, 2.0, 3.0)) * yard,
+                rtol=1e-6,
+            )
+        np.testing.assert_allclose(
+            skeleton.bind_world[0] @ skeleton.bind_world_inverse[0],
+            np.identity(4),
+            atol=1e-6,
+        )
+        # X is animated to half a yard; Y and Z keep the bind translation.
+        np.testing.assert_allclose(
+            clip.translations[0, 0],
+            np.asarray((0.5, 2.0, 3.0)) * yard,
+            rtol=1e-6,
+        )
+
+    def test_blend_mode_two_is_additive(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_fixture(root)
+            main_path = root / "ps3levelmain.dat"
+            main = bytearray(main_path.read_bytes())
+            for mode, expected in (
+                (0, "OPAQUE"),
+                (2, "ADDITIVE"),
+                (4, "MASK"),
+                (5, "BLEND"),
+                (6, "BLEND"),
+            ):
+                main[0x380 + 0x1D] = mode
+                main_path.write_bytes(main)
+                with (
+                    self.subTest(mode=mode),
+                    GameSource.open(root) as source,
+                ):
+                    shader = ResistanceFomReader(source).read_shader(1)
+                    self.assertEqual(shader.blend_mode, mode)
+                    self.assertEqual(shader.alpha_mode, expected)
+
     def test_rejects_malformed_secondary_gameplay_groups(self) -> None:
         cases = (
             (0x520, ">H", 2, "invalid range"),

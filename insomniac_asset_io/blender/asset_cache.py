@@ -16,6 +16,7 @@ from ..core.errors import InsomniacError
 from ..core.source import GameSource
 from ..games.registry import GameAdapter, get_game_adapter
 from ..games.resistance_2.formats import AssetKind
+from .datablocks import remove_new_datablocks, snapshot_datablocks
 from .importer import (
     AssetImportOptions,
     import_materials,
@@ -40,15 +41,6 @@ _ASSET_KIND_LABELS = {
     AssetKind.FOLIAGE: ("Foliage", "Foliage"),
     AssetKind.SHADER: ("Material", "Materials"),
 }
-_DATABLOCK_COLLECTIONS = (
-    "actions",
-    "armatures",
-    "collections",
-    "images",
-    "materials",
-    "meshes",
-    "objects",
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,7 +381,7 @@ def _generate_asset_library_v1(
                 kind_directory.mkdir(parents=True, exist_ok=True)
 
                 for pointer in pointers:
-                    snapshot = _snapshot_datablocks()
+                    snapshot = snapshot_datablocks()
                     try:
                         import_options = AssetImportOptions(
                             materials=options.materials,
@@ -509,7 +501,7 @@ def _generate_asset_library_v1(
                             f"0x{pointer.tuid:016X}: {exc}"
                         ) from exc
                     finally:
-                        _remove_new_datablocks(snapshot)
+                        remove_new_datablocks(snapshot)
 
             if options.materials:
                 material_pointers = reader.asset_pointers(
@@ -520,7 +512,7 @@ def _generate_asset_library_v1(
                         : options.asset_limit
                     ]
                 if material_pointers:
-                    snapshot = _snapshot_datablocks()
+                    snapshot = snapshot_datablocks()
                     try:
                         material_catalog_path = (
                             f"{adapter.label}/"
@@ -607,7 +599,7 @@ def _generate_asset_library_v1(
                             f"Failed to cache level materials: {exc}"
                         ) from exc
                     finally:
-                        _remove_new_datablocks(snapshot)
+                        remove_new_datablocks(snapshot)
 
         manifest = {
             "schema_version": ASSET_CACHE_SCHEMA_VERSION,
@@ -786,23 +778,6 @@ def _mark_action_asset(
     metadata.tags.new("Animation", skip_if_exists=True)
     metadata.tags.new(moby_name, skip_if_exists=True)
     metadata.tags.new(f"0x{moby_tuid:016X}", skip_if_exists=True)
-
-
-def _snapshot_datablocks() -> dict[str, set[bpy.types.ID]]:
-    return {
-        name: set(getattr(bpy.data, name))
-        for name in _DATABLOCK_COLLECTIONS
-    }
-
-
-def _remove_new_datablocks(
-    snapshot: dict[str, set[bpy.types.ID]],
-) -> None:
-    created: set[bpy.types.ID] = set()
-    for name in _DATABLOCK_COLLECTIONS:
-        created.update(set(getattr(bpy.data, name)) - snapshot[name])
-    if created:
-        bpy.data.batch_remove(created)
 
 
 def _commit_level(
