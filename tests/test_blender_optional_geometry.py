@@ -403,6 +403,13 @@ class BlenderOptionalGeometryTests(unittest.TestCase):
         self.assertEqual(color.data_type, "BYTE_COLOR")
         self.assertEqual(len(color.data), 3)
 
+        # Byte colors cannot hold light above 1.
+        geometry.colors[1, :3] = 2.5
+        mesh = _build_mesh("Bright", (geometry,), (material,)).mesh
+        color = mesh.color_attributes["InsomniacVertexColor"]
+        self.assertEqual(color.data_type, "FLOAT_COLOR")
+        self.assertEqual(tuple(color.data[1].color), (2.5, 2.5, 2.5, 0.5))
+
     def test_mesh_preserves_shrub_metadata_after_reopen(self) -> None:
         material = bpy.data.materials.new("Shrub")
         geometry = MeshGeometry(

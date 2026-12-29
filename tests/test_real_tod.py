@@ -430,6 +430,21 @@ class RealRatchetTodTests(unittest.TestCase):
             self.assertTrue(
                 any(mesh.secondary_uvs is not None for mesh in lit_tie.meshes)
             )
+            # The "fade_b" placements share a Tie with parts painted black.
+            fade = next(
+                instance
+                for instance in zone.tie_instances
+                if instance.name == "fade_b"
+            )
+            fade_tie = reader.read_tie(fade.asset_tuid)
+            self.assertEqual(
+                sum(
+                    mesh.colors is not None
+                    and mesh.colors[:, :3].max() < 0.001
+                    for mesh in fade_tie.meshes
+                ),
+                8,
+            )
             self.assertEqual(len(zone.foliage_instances), 757)
             self.assertEqual(zone.unsupported_foliage_instances, 0)
 

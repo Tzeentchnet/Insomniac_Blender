@@ -108,6 +108,7 @@ if bpy is not None:
             self.material_lifted_blend_modes = (
                 frozenset((2, 5)) if game_id == "RATCHET_TOD" else frozenset()
             )
+            self.vertex_light_scales_emission = game_id == "RATCHET_TOD"
             self.material_emission_disabled_control_mask = (
                 0x08 if game_id == "RESISTANCE_3" else 0
             )
@@ -638,6 +639,55 @@ class BlenderMaterialTests(unittest.TestCase):
                         1,
                         from_socket="Alpha",
                     )
+                )
+
+    def test_tod_vertex_light_scales_emitted_light(self) -> None:
+        additive = self._additive_shader(0x770)
+        masked = self._emission_fixture(0x106, material_word=0x0400_0008)
+        for game_id, (shader, textures), target, socket in (
+            (
+                "RATCHET_TOD",
+                additive,
+                "Additive_Emission_000000000000002B",
+                "Color",
+            ),
+            ("RATCHET_TOD", masked, "Principled BSDF", "Emission Color"),
+            ("RESISTANCE_2", masked, "Principled BSDF", "Emission Color"),
+        ):
+            with self.subTest(game=game_id, target=target):
+                factory = _MaterialFactory(
+                    _MaterialReader(game_id, shader, textures),
+                    True,
+                    [],
+                )
+                base = factory.material(shader.tuid).node_tree.nodes[target]
+                source = base.inputs[socket].links[0].from_node.name
+                material = factory.vertex_lit_material(
+                    shader.tuid,
+                    variant_kind="TIE",
+                )
+                nodes = material.node_tree.nodes
+                scale = nodes.get("R3_TIE_Vertex_Emission_Multiply")
+                if game_id != "RATCHET_TOD":
+                    self.assertIsNone(scale)
+                    continue
+
+                self.assertEqual(scale.blend_type, "MULTIPLY")
+                self.assertEqual(scale.inputs[0].default_value, 1.0)
+                self.assertTrue(
+                    self._has_link(material, nodes[source], scale, 1)
+                )
+                self.assertTrue(
+                    self._has_link(
+                        material,
+                        nodes["R3_TIE_Vertex_Color"],
+                        scale,
+                        2,
+                        from_socket="Color",
+                    )
+                )
+                self.assertTrue(
+                    self._has_link(material, scale, nodes[target], socket)
                 )
 
     def test_lightmapped_terrain_keeps_faded_and_solid_materials_apart(

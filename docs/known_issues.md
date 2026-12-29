@@ -43,7 +43,9 @@ materials ignore the coverage. On one alpha-masked level20 primitive
 (material `0x1B3`) the coverage also scales the clipped alpha, giving
 partial transparency rather than a hard cut. Its in-game appearance has not
 been verified. The vertex light has not been compared with the game, because
-RFoM lightmaps are not decoded yet.
+RFoM lightmaps are not decoded yet. It is probably too bright between black and
+full: like TOD's, RFoM's textures have no gamma bit set, but the light is still
+imported as a linear value. It also stops at 1, where TOD's goes up to 2.
 
 Additive materials (blend mode 2), such as lenses and the clear shells over
 character eyes, add their albedo to the image and fade by the vertex coverage.
@@ -112,10 +114,11 @@ Animated UVs (`0x5C00`) scroll and rotate through driven Mapping nodes on
 material variants. Their 60 Hz rotation rate and rotation sign have not been
 compared with gameplay footage.
 Tie and terrain vertices store the same light and coverage as on R2, R3, and RFoM.
+The light scales the base color and emission, so holes and vents are dark and glows
+fade out. It does not dim reflections, so black surfaces can still show a sheen.
 The coverage fades blended, additive, soft-edged, and overlay materials. Cutouts
-ignore it, because on two Kerchu City platforms it would remove the railings. The
-light is not imported. It differs from full on 12% of Tie vertices, so some baked
-light is brighter or darker than in the game.
+ignore it, because on two Kerchu City platforms it would remove the railings.
+Neither has been compared with the running game.
 Soft-edged materials (mode 5) are drawn as one blend. The game probably draws them
 twice, so overlapping layers, such as Ratchet's fur, can look noisier in Blender.
 Baked light-colour lightmaps are applied to lit Tie placements and UFrags

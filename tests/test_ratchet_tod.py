@@ -503,7 +503,7 @@ class RatchetTodReaderTests(unittest.TestCase):
                 self.assertEqual(gameplay.name, "art")
                 self.assertEqual(gameplay.moby_instances[0].asset_tuid, 0)
 
-    def test_blended_surfaces_import_vertex_coverage(self) -> None:
+    def test_surfaces_import_vertex_light_and_coverage(self) -> None:
         def read(mode: int, words: tuple[int, int, int]):
             with tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -533,21 +533,42 @@ class RatchetTodReaderTests(unittest.TestCase):
                     terrain = reader.read_zones()[0].terrain_meshes
                     return tie.meshes[0].colors, terrain[0].colors
 
-        # Light 1 with coverage 0, light 0.5 with half coverage, full.
-        faded = (-0x4000, 0x2040, -0x3FFF)
+        # Light 1 with coverage 0, 0.5, and full.
+        faded = (-0x4000, 0x4040, -0x407F)
+        # Light 0.5, 1.5, and 0, as linear colors. The coverage bits must not
+        # change them.
+        painted = (0x2000, -0x607F, 0x007F)
+        linear = (0.2140411, 2.5371499, 0.0)
+        partial = (0.0, 127 / 0x80, 127 / 0x80)
         for mode in (1, 2, 3, 5, 6):
-            for colors in read(mode, faded):
-                with self.subTest(mode=mode):
+            with self.subTest(mode=mode):
+                for colors in read(mode, faded):
                     np.testing.assert_allclose(colors[:, :3], 1.0)
                     np.testing.assert_allclose(
                         colors[:, 3],
                         (0.0, 0.5, 127 / 0x80),
                     )
+                for colors in read(mode, painted):
+                    np.testing.assert_allclose(
+                        colors,
+                        np.column_stack((linear, linear, linear, partial)),
+                        rtol=1e-5,
+                    )
         for mode in (0, 4):
             with self.subTest(mode=mode):
-                self.assertEqual(read(mode, faded), (None, None))
-        with self.subTest("covered everywhere"):
-            self.assertEqual(read(5, (-0x3FFF, 0x3FFF, 0x207F)), (None, None))
+                self.assertTrue(
+                    all(colors is None for colors in read(mode, faded))
+                )
+                for colors in read(mode, painted):
+                    np.testing.assert_allclose(colors[:, 0], linear, rtol=1e-5)
+                    np.testing.assert_allclose(colors[:, 3], 1.0)
+        with self.subTest("nothing painted"):
+            self.assertTrue(
+                all(
+                    colors is None
+                    for colors in read(5, (-0x407F, 0x407F, 0x407F))
+                )
+            )
 
     def test_rejects_invalid_shrub_cluster_references(self) -> None:
         mutations = (

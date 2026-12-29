@@ -1163,15 +1163,17 @@ class Resistance3Tests(unittest.TestCase):
         self.assertIsNone(decode((0x0000, 0x2040, -0x407F)))
 
     def test_vertex_coverage_is_enabled_per_game(self):
-        for reader, coverage, light in (
-            (RatchetTodReader, True, False),
-            (ResistanceFomReader, True, True),
-            (Resistance2Reader, True, False),
-            (Resistance3Reader, True, True),
+        for reader, coverage, light, terrain_light, emission in (
+            (RatchetTodReader, True, True, True, True),
+            (ResistanceFomReader, True, True, False, False),
+            (Resistance2Reader, True, False, False, False),
+            (Resistance3Reader, True, True, True, False),
         ):
             with self.subTest(reader=reader.game_id):
                 self.assertIs(reader.vertex_coverage, coverage)
                 self.assertIs(reader.tie_vertex_lighting, light)
+                self.assertIs(reader.terrain_vertex_lighting, terrain_light)
+                self.assertIs(reader.vertex_light_scales_emission, emission)
 
     def test_reads_r3_tie_instance_lightmap_index(self):
         data = bytearray(0x80)

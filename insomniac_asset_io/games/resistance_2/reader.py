@@ -207,6 +207,8 @@ class Resistance2Reader:
     # coverage fades overlays and snow drifts into the surface below. The light
     # is left out: some Ties store it as if baked from one side.
     vertex_coverage = True
+    # Whether the vertex light also scales emitted light.
+    vertex_light_scales_emission = False
     tie_secondary_uvs = False
     tie_instance_lightmaps = False
 

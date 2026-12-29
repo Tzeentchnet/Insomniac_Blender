@@ -32,10 +32,10 @@ from ..resistance_2.formats import (
     Zone,
 )
 from ..resistance_2.reader import (
+    FULL_VERTEX_COVERAGE,
     MAX_BONES,
     MAX_MESHES,
     Resistance2Reader,
-    _decode_vertex_coverage,
     _matrix_from_zyx,
 )
 from ..resistance_2.textures import decode_texture, texture_mip_size
@@ -164,6 +164,11 @@ class RatchetTodReader(Resistance2Reader):
     terrain_lightmaps = True
     tie_instance_lightmaps = True
     tie_lightmap_atlas_downsample = 1
+    # Tie and terrain vertices hold a painted light from 0 to 2. The game
+    # multiplies the complete lit result by it, emitted light included.
+    tie_vertex_lighting = True
+    terrain_vertex_lighting = True
+    vertex_light_scales_emission = True
     # main.dat 0x5C00 animated UVs (scroll and rotation).
     old_engine_uv_animations = True
 
@@ -628,6 +633,35 @@ class RatchetTodReader(Resistance2Reader):
             in ("BLEND", "ADDITIVE")
         )
 
+    def _decode_vertex_colors(
+        self,
+        words: np.ndarray,
+        shader_index: int,
+    ) -> np.ndarray | None:
+        """Return a mesh's painted light and coverage as linear colors.
+
+        A mesh that neither changes needs no colors and gives None.
+        """
+
+        values = np.abs(words.astype(np.int32)) & 0x7FFF
+        # The game does not mask off the coverage, which adds up to 0.8% to
+        # the light. Without it, an unpainted vertex is exactly 1.
+        light = ((values >> 7) * (1.0 / 0x80)).astype(np.float32)
+        coverage = np.ones_like(light)
+        if self._uses_vertex_coverage(shader_index):
+            coverage = ((values & 0x7F) * (1.0 / 0x80)).astype(np.float32)
+        if np.all(light == 1.0) and np.all(coverage >= FULL_VERTEX_COVERAGE):
+            return None
+        # No TOD albedo or lightmap asks for gamma decoding, so the game
+        # multiplies them as stored. Blender decodes both to linear light,
+        # and the painted light needs the same curve to match.
+        linear = np.where(
+            light <= 0.04045,
+            light / 12.92,
+            ((light + 0.055) / 1.055) ** 2.4,
+        ).astype(np.float32)
+        return np.column_stack((linear, linear, linear, coverage))
+
     def _localized_shaders(
         self,
         meshes: list[MeshGeometry] | list[TerrainMesh],
@@ -961,15 +995,22 @@ class RatchetTodReader(Resistance2Reader):
                 len(shader_tuids),
                 self.main.endian,
                 f"Tie_{tuid:08X}",
-                decode_vertex_coverage=self._uses_vertex_coverage(
-                    shader_index
-                ),
             )
             if shader_index >= self._shader_count:
                 raise FormatError(
                     f"Tie_{tuid:08X}: shader index {shader_index} is "
                     f"outside the shader table"
                 )
+            mesh.colors = self._decode_vertex_colors(
+                np.ndarray(
+                    shape=(vertex_count,),
+                    dtype=self.main.endian + "i2",
+                    buffer=vertex_buffer,
+                    offset=vertex_index * 0x14 + 6,
+                    strides=(0x14,),
+                ),
+                shader_index,
+            )
             mesh.uv_animation = self._uv_animations.ties.get(
                 (tie_class, vertex_index)
             )
@@ -1906,17 +1947,16 @@ class RatchetTodReader(Resistance2Reader):
                 strides=(UFRAG_VERTEX_STRIDE, 2),
             ).astype(np.float32)
             shader_index = self.main.u16(base + 0x50)
-            colors = None
-            if self._uses_vertex_coverage(shader_index):
-                colors = _decode_vertex_coverage(
-                    np.ndarray(
-                        shape=(vertex_count,),
-                        dtype=self.main.endian + "i2",
-                        buffer=vertices,
-                        offset=6,
-                        strides=(UFRAG_VERTEX_STRIDE,),
-                    )
-                )
+            colors = self._decode_vertex_colors(
+                np.ndarray(
+                    shape=(vertex_count,),
+                    dtype=self.main.endian + "i2",
+                    buffer=vertices,
+                    offset=6,
+                    strides=(UFRAG_VERTEX_STRIDE,),
+                ),
+                shader_index,
+            )
             lightmap_index = self.main.u16(base + 0x4E)
             secondary_uvs = None
             if (

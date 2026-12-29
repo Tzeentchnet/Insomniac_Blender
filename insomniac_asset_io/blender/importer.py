@@ -1078,6 +1078,14 @@ class _MaterialFactory:
             vertex_color.outputs["Color"],
             multiply.inputs[2],
         )
+        if getattr(self.reader, "vertex_light_scales_emission", False):
+            self._multiply_vertex_emission(
+                material,
+                principled,
+                vertex_color,
+                prefix=prefix,
+                node_label=node_label,
+            )
         self._multiply_vertex_alpha(
             material,
             principled,
@@ -1086,6 +1094,39 @@ class _MaterialFactory:
             node_label=node_label,
         )
         return multiply.outputs["Color"]
+
+    @staticmethod
+    def _multiply_vertex_emission(
+        material: bpy.types.Material,
+        principled: bpy.types.Node,
+        vertex_color: bpy.types.Node,
+        *,
+        prefix: str,
+        node_label: str,
+    ) -> None:
+        """Scale emitted light, and full-bright additive color, too."""
+
+        links = material.node_tree.links
+        sockets = [
+            node.inputs["Color"]
+            for node in material.node_tree.nodes
+            if node.name.startswith(_ADDITIVE_EMISSION_PREFIX)
+        ]
+        if principled.inputs["Emission Color"].is_linked:
+            sockets.append(principled.inputs["Emission Color"])
+        for socket in sockets:
+            multiply = material.node_tree.nodes.new("ShaderNodeMixRGB")
+            multiply.name = f"{prefix}_Vertex_Emission_Multiply"
+            multiply.label = f"{node_label} emission x per-vertex light"
+            multiply.blend_type = "MULTIPLY"
+            multiply.inputs[0].default_value = 1.0
+            multiply.location = (200.0, -400.0)
+            if socket.is_linked:
+                links.new(socket.links[0].from_socket, multiply.inputs[1])
+            else:
+                multiply.inputs[1].default_value = socket.default_value
+            links.new(vertex_color.outputs["Color"], multiply.inputs[2])
+            links.new(multiply.outputs["Color"], socket)
 
     def _multiply_tie_lightmap(
         self,
@@ -5552,7 +5593,8 @@ def _build_mesh(
     if colors is not None:
         color_attribute = mesh.color_attributes.new(
             name="InsomniacVertexColor",
-            type="BYTE_COLOR",
+            # Byte colors stop at 1, but painted light can go higher.
+            type="FLOAT_COLOR" if colors.max() > 1.0 else "BYTE_COLOR",
             domain="POINT",
         )
         color_attribute.data.foreach_set("color", colors.reshape(-1))

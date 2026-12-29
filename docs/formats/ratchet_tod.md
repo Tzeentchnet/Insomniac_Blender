@@ -171,12 +171,43 @@ Tie mesh records use stride `0x40`, static vertices use stride `0x14`, and
 the level-global shader index is at mesh offset `0x28`. Indices address
 `vertices.dat:0x9100` in `u16` units.
 
-### Vertex coverage
+### Vertex light and coverage
 
-Tie and UFrag vertices store light and coverage in the `i16` at `+0x06`, with the
-same packing as [Resistance 2](resistance_2.md#vertex-coverage). ReLunacy reports
-the same calculation in the game's Tie vertex shader (NPUA80965 executable). We had
-no decrypted TOD executable to check that against, but the values on our disc fit:
+Tie and UFrag vertices store a painted light and a coverage in the `i16` at `+0x06`.
+The sign is the tangent handedness. Light runs from 0 to 2 in steps of `1/128`:
+
+```text
+value = abs(word) & 0x7FFF
+light = (value >> 7) / 0x80
+coverage = (value & 0x7F) / 0x80
+```
+
+ReLunacy reports this calculation in the game's vertex shaders (NPUA80965
+executable). There the coverage bits also add up to 0.8% to the light. We had no
+decrypted TOD executable to check that against, but the values on our disc fit.
+
+**Light.** 4,659 of 26,252 Tie meshes and 7,089 of 55,938 UFrags have a light other
+than `1.0`. It is brightness painted by the artists:
+
+- It is black inside holes, ducts, and vents. The Ties with the most black include
+  `smallhole`, `drain`, `floorfan`, `sc_large_floor_vent`, and `walldrainpipe`. The
+  Metropolis `fade_b` walls have eight black meshes.
+- Glows that nothing else fades fade by it, such as the discs of `blackHole`,
+  `space_combat_sun`, and `star`. On the 55 additive Tie meshes with full coverage
+  and a varying light, it averages 0.36 at open edges and 0.64 inside.
+- It agrees on both sides of 99% of the seams between painted meshes.
+- All of `tower_platform_non_playable_area` and `tower_section` in Kerchu City is
+  black. By its name, that tower is outside the playable area.
+
+ReLunacy reports that the game multiplies the complete lit result by the light,
+including emitted light and reflections. The importer multiplies the base color and
+the emission by it. No TOD albedo or lightmap has a gamma bit set (bits 20 to 23 of
+the texture record's address word at `0x08`: 0 of 10,502 albedo bindings and 0 of
+37,790 lightmaps), so the game multiplies these values as stored. Blender decodes both
+to linear light, and the importer gives the painted light the same sRGB curve: `0.75`
+becomes `0.52`, and `1.34` becomes `1.94`.
+
+**Coverage.** This is the alpha of blended surfaces:
 
 - Of about 7 million Tie vertices, 99.4% of those with an opaque material have full
   coverage.
@@ -194,12 +225,9 @@ The importer multiplies the material alpha by the coverage for modes `1`, `2`, `
 `5`, and `6`. Additive materials fade their emission the same way. The same word of
 a Shrub vertex is not coverage.
 
-Cutouts (mode `4`) ignore the coverage. Two Kerchu City platform Ties (`0x155ED80`
-and `0x155F580`) have a coverage of `0` on every vertex, including the opaque parts,
-so it was probably never set. Applying it would remove their railings.
-
-The vertex light is not imported. It differs from `1.0` on 12% of Tie vertices, and
-ReLunacy reports that the game multiplies the baked light by it.
+Cutouts (mode `4`) ignore the coverage. The two Kerchu City tower Ties (`0x155ED80`
+and `0x155F580`) have a coverage of `0` on every vertex, including the opaque parts.
+Applying it would remove their railings.
 
 ## Shaders and textures
 
@@ -396,7 +424,7 @@ TOD has one logical zone per level.
   position at `0x60`.
 - UFrag vertices use stride `0x18`; signed positions are scaled by
   `0.9144 / 256` and UVs are half floats. The `i16` at `+0x06` holds the
-  [vertex coverage](#vertex-coverage).
+  [vertex light and coverage](#vertex-light-and-coverage).
 - `gameplay.dat:0x7340` contains `0x48`-byte Moby placements. Position,
   ZYX Euler rotation, uniform scale, and local Moby index are at
   `0x18`, `0x24`, `0x30`, and `0x3C`.

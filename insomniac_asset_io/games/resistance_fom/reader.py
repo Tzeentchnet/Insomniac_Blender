@@ -128,6 +128,8 @@ class ResistanceFomReader(RatchetTodReader):
     # Tie vertex +0x06 packs baked light and the coverage that fades
     # soot/grime overlay primitives into the surface beneath them.
     tie_vertex_lighting = True
+    terrain_vertex_lighting = False
+    vertex_light_scales_emission = False
     cubemap_resident_section = 0x9950
     old_engine_uv_animations = False
 
